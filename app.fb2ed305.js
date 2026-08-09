@@ -595,6 +595,7 @@ const CATS = {
   mandalas:   { label: 'Mandalas',    icon: '\uD83E\uDEB7', bg: '#efe9f2' },
   animals:    { label: 'Animals',     icon: '\uD83D\uDC3E', bg: '#f0ede6' },
   pets:       { label: 'Pets',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
+  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
   birds:      { label: 'Birds',       icon: '\uD83D\uDC26', bg: '#edf1ea' },
   landscapes: { label: 'Landscapes',  icon: '\uD83C\uDFDE', bg: '#eef2ea' },
   stilllife:  { label: 'Still Life',  icon: '\uD83C\uDFFA', bg: '#f2eee9' },

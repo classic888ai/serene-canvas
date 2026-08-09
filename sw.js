@@ -1,11 +1,11 @@
 /* Serene Canvas service worker — precache app shell, offline-first.
    CACHE_VERSION is rewritten by pipeline/build.py on production builds. */
-const CACHE_VERSION = 'sp-ba76803c9c';
+const CACHE_VERSION = 'sp-d668d736a7';
 const PRECACHE = [
   './',
   'index.html',
-  'app.b85df8f2.js',
-  'levels.97e7b5bb.js',
+  'app.fb2ed305.js',
+  'levels.5a0103a4.js',
   'manifest.webmanifest',
   'sounds/pop_1.mp3',
   'sounds/pop_2.mp3',
