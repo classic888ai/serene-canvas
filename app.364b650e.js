@@ -587,6 +587,9 @@ const CATS = {
   // should pay that off before the player scrolls. Zodiac sets sit at the
   // bottom (niche taste vs. the universal homes/florals/animals), just
   // above the always-last My Photos.
+  // Kawaii leads the library: the most-searched theme in the category
+  // and the strongest visual hook on the shelf strip.
+  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
   homes:      { label: 'Homes',       icon: '\uD83C\uDFE1', bg: '#f5f0e8' },
   interiors:  { label: 'Interiors',   icon: '\uD83D\uDECB', bg: '#f3eee8' },
   farmhouse:  { label: 'Farmhouse',   icon: '\uD83D\uDC04', bg: '#f2efe7' },
@@ -595,7 +598,6 @@ const CATS = {
   mandalas:   { label: 'Mandalas',    icon: '\uD83E\uDEB7', bg: '#efe9f2' },
   animals:    { label: 'Animals',     icon: '\uD83D\uDC3E', bg: '#f0ede6' },
   pets:       { label: 'Pets',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
-  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
   birds:      { label: 'Birds',       icon: '\uD83D\uDC26', bg: '#edf1ea' },
   landscapes: { label: 'Landscapes',  icon: '\uD83C\uDFDE', bg: '#eef2ea' },
   stilllife:  { label: 'Still Life',  icon: '\uD83C\uDFFA', bg: '#f2eee9' },
@@ -1469,9 +1471,40 @@ function openLevel(level) {
   const fitZ = Math.min(vw / (W * CP), (vh * 0.68) / (H * CP)) * 0.94;
   G.minZoom = fitZ * 0.85;
   G.maxZoom = Math.max(48 / CP, fitZ * 3);
+  // OPEN WHERE THE GAME IS PLAYABLE. Fitting the whole picture on screen
+  // put an 84-cell grid at 5.8px per cell on a phone — below every
+  // threshold in render(): numbers need 14px, grid lines need 5px AND the
+  // preview off, and previewAlpha hits a fully-opaque 1 under 10px. So a
+  // painting opened as a grey blob with no numbers, no grid and no
+  // selection highlight, while the tutorial said "tap the cells numbered
+  // 1". Taps registered; nothing visible happened. It read as broken.
+  // Now the opening zoom is at least NUM_ZOOM_PX per cell, so the first
+  // thing on screen is a numbered, paintable board. Zooming out to the
+  // whole-picture view still works — minZoom is unchanged.
+  // Open on the WHOLE PICTURE, then glide in to a paintable zoom. Both
+  // extremes are wrong on their own: fitting the picture puts an 84-cell
+  // grid at 5.8px on a phone, below every threshold in render() — no
+  // numbers, no grid, no selection highlight, so taps register and nothing
+  // visible happens and the app reads as broken. Opening at 16px fixes
+  // that but drops the player into a wall of numerals with no idea what
+  // they are painting. So: show the picture for a beat to orient, then fly
+  // to NUM_ZOOM_PX where the numbers live. Resumed levels skip this and
+  // restore the saved camera below.
+  const NUM_ZOOM_PX = 16;                 // 14 is render()'s threshold
   G.zoom = fitZ;
   G.panX = (vw - W * CP * fitZ) / 2;
   G.panY = (vh * 0.78 - H * CP * fitZ) / 2 + vh * 0.04;
+  G.introZoom = (fitZ * CP < 14) ? Math.max(fitZ, NUM_ZOOM_PX / CP) : 0;
+
+  // the orienting glide: whole picture -> paintable zoom, centred
+  if (G.introZoom && !(saved && saved.cam)) {
+    const z = G.introZoom;
+    setTimeout(() => {
+      if (!G.level || G.level.id !== level.id || G.filledCount) return;
+      flyCamera(z, (vw - W * CP * z) / 2,
+                (vh * 0.78 - H * CP * z) / 2 + vh * 0.04, 900);
+    }, 850);
+  }
 
   // resume where the player left off (camera + selected color)
   if (saved && !G.done && saved.sel && G.perColor[saved.sel] < level.palette[saved.sel - 1].count) {
@@ -3334,7 +3367,7 @@ function shareArtwork(level) {
   o.fillStyle = '#6b8f71';
   o.font = '700 40px Georgia, serif';
   o.textAlign = 'center';
-  o.fillText('Serene Canvas', S / 2, h + 64);
+  o.fillText('Kawaii Color by Number', S / 2, h + 64);
   out.toBlob(async (blob) => {
     if (!blob) return;
     const file = new File([blob], 'serene-canvas.png', { type: 'image/png' });
@@ -3966,11 +3999,11 @@ $('btnShare').addEventListener('click', async () => {
   o.fillStyle = '#6b8f71';
   o.font = `700 ${CP * 1.6}px Georgia, serif`;
   o.textAlign = 'center';
-  o.fillText('Serene Canvas', out.width / 2, out.height - CP);
+  o.fillText('Kawaii Color by Number', out.width / 2, out.height - CP);
   out.toBlob(async (blob) => {
     const file = new File([blob], 'serene-canvas.png', { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: 'Serene Canvas' }); } catch {}
+      try { await navigator.share({ files: [file], title: 'Kawaii Color by Number' }); } catch {}
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -4181,9 +4214,12 @@ $('setBackup').addEventListener('click', () => {
       if (k && k.startsWith('sp_prog_')) data.prog[k] = localStorage.getItem(k);
     }
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const file = new File([blob], 'serene-canvas-backup.json', { type: 'application/json' });
+    // Filename only — restore validates STRUCTURE (v/profile/prog and the
+    // sp_prog_ key prefix), never the name or any brand string, so backups
+    // written under the old app name still restore after the rebrand.
+    const file = new File([blob], 'kawaii-color-backup.json', { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: 'Serene Canvas backup' }).catch(() => {});
+      navigator.share({ files: [file], title: 'Kawaii Color by Number backup' }).catch(() => {});
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -4247,7 +4283,7 @@ function feedbackDraft() {
 $('setFeedback').addEventListener('click', () => {
   Analytics.track('feedback_open', {});
   const url = 'mailto:' + SUPPORT_EMAIL +
-    '?subject=' + encodeURIComponent('Serene Canvas feedback') +
+    '?subject=' + encodeURIComponent('Kawaii Color by Number feedback') +
     '&body=' + encodeURIComponent(feedbackDraft());
   try {
     location.href = url;
@@ -4277,6 +4313,6 @@ $('restoreFile').addEventListener('change', async (e) => {
     location.reload();
   } catch (err) {
     bufferError({ m: 'restore: ' + err.message });
-    toast("That file doesn't look like a Serene Canvas backup \uD83E\uDD14");
+    toast("That file doesn't look like a backup file \uD83E\uDD14");
   }
 });
