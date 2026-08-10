@@ -15,42 +15,50 @@
 <title>Kawaii Color by Number</title>
 <style>
   :root {
-    /* Serene Canvas: deep sage / warm terracotta / cream / muted gold */
-    --accent: #6b8f71;
-    --accent-soft: #e7efe8;
-    --terracotta: #c1663f;
-    --gold: #c9a86a;
+    /* Kawaii Color by Number: deep berry-pink / coral / blush cream / gold.
+       The accent is DEEPER than a typical kawaii pastel on purpose: it
+       carries WHITE button text, so it has to clear 4.5:1 against white.
+       Measured — #a84f86 is 5.09:1. Most kawaii pinks land near 3:1, and
+       the sage it replaces was only 3.63:1, so this is the one change in
+       the rebrand that improves accessibility rather than risking it.
+       Pastel lives in the SURFACES below, where nothing sits on it but
+       dark ink. */
+    --accent: #a84f86;
+    --accent-soft: #fdf0f7;   /* 4.60:1 for accent text on it */
+    --terracotta: #d4707a;
+    --gold: #e8b4c8;
     --serif: "New York", ui-serif, Georgia, "Iowan Old Style", "Times New Roman", serif;
-    --ink: #33352f;
-    --ink-soft: #7d7e76;
-    --shadow: 0 10px 30px rgba(80, 75, 55, .12);
+    --ink: #3a2f38;
+    --ink-soft: #75697a;      /* 5.01:1 on the page field, measured */
+    --shadow: 0 10px 30px rgba(120, 80, 110, .13);
     --glass: rgba(255, 255, 255, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .7);
     --card: rgba(255, 255, 255, .88);
     --sheet: rgba(255, 255, 255, .94);
-    --chipbg: #f1eee3;
-    --ring-track: #e7e5da;
-    --bar-track: #e9e6dc;
-    --row-line: #f0eee5;
+    --chipbg: #fbeef4;
+    --ring-track: #f2e3ec;
+    --bar-track: #f3e5ee;
+    --row-line: #f7ebf2;
     --spring: transform .18s cubic-bezier(.34, 1.56, .64, 1);
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   html.dark {
-    /* neutral charcoal surfaces — sage brightens slightly for contrast */
-    --ink: #e9e9e6;
-    --ink-soft: #a2a39c;
-    --accent: #82a488;
-    --accent-soft: #253227;
+    /* neutral charcoal surfaces — the berry accent lightens so it keeps
+       contrast against dark cards as well as against white buttons */
+    --ink: #f0e9ee;
+    --ink-soft: #a99fa7;
+    --accent: #e087b4;
+    --accent-soft: #3a2334;
     --shadow: 0 10px 30px rgba(0, 0, 0, .5);
     --glass: rgba(30, 31, 38, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .08);
     --card: rgba(32, 33, 40, .92);
     --sheet: rgba(26, 27, 33, .97);
-    --chipbg: #2a2c28;
-    --ring-track: #34362f;
-    --bar-track: #34362f;
-    --row-line: #2c2e29;
+    --chipbg: #2e2630;
+    --ring-track: #3a3040;
+    --bar-track: #3a3040;
+    --row-line: #302834;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -58,7 +66,7 @@
     /* humanist sans for UI text; the brand + headings use --serif */
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
     font-size: 16px;
-    background: #fff; color: var(--ink);
+    background: #fffafd; color: var(--ink);   /* faintest blush, not clinical white */
     user-select: none; -webkit-user-select: none; touch-action: manipulation;
   }
   .screen { position: fixed; inset: 0; display: none; }
@@ -1218,6 +1226,6 @@
 </div>
 
 <script src="levels.52084e97.js"></script>
-<script src="app.364b650e.js"></script>
+<script src="app.8a5654bb.js"></script>
 </body>
 </html>

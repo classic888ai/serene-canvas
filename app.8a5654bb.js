@@ -3027,7 +3027,16 @@ function buildHero() {
   const featurable = Object.keys(CATS).filter((c) =>
     c !== 'myphotos' && LEVELS.filter((l) => l.cat === c).length >= 3);
   if (featurable.length) {
-    featuredCat = featurable[Math.floor(Date.now() / 86400000) % featurable.length];
+    // Kawaii wins the feature slot half the time. The app is named for it,
+    // so a hero showing Coastal or Still Life on open contradicts the icon
+    // a player just tapped — the carousel is the first thing they see and
+    // it should confirm they opened the right app. Even days still rotate
+    // the other shelves, so the rest of the catalog stays discoverable.
+    const day = Math.floor(Date.now() / 86400000);
+    featuredCat = (day % 2 === 0 && CATS.kawaii &&
+                   LEVELS.some((l) => l.cat === 'kawaii'))
+      ? 'kawaii'
+      : featurable[day % featurable.length];
     const fl = LEVELS.filter((l) => l.cat === featuredCat);
     slides.push({
       cls: 'hero-pack',
@@ -3054,7 +3063,11 @@ function buildHero() {
   }
 
   // 6. Start something new: a fresh untouched picture
-  const fresh = summaries.filter((e) => !e.s.done && e.s.pct === 0 && e.l.cat !== 'myphotos');
+  // prefer an untouched KAWAII picture when there is one — same reason as
+  // the feature slot above
+  const freshAll = summaries.filter((e) => !e.s.done && e.s.pct === 0 && e.l.cat !== 'myphotos');
+  const freshKaw = freshAll.filter((e) => e.l.cat === 'kawaii');
+  const fresh = freshKaw.length ? freshKaw : freshAll;
   if (fresh.length) {
     const pick = fresh[Math.floor(Date.now() / 86400000 * 7) % fresh.length];
     slides.push({
