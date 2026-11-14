@@ -1,0 +1,30 @@
+# Cozy Home Paint by Number
+
+> Cozy Home Paint by Number is a free, relaxing paint-by-number game for Android, made for adults and seniors who want something calm to do with their hands. It is built around cozy houses, cottages and rooms. Tap a color, tap the matching numbered shapes, and a finished painting appears underneath. Also shown on some devices as "Cozy Home". Made by PrintableDrops.
+
+## Key facts
+
+- What it is: A paint-by-number coloring game
+- Platform: Android 6.0 and up, on Google Play
+- Price: Free, supported by ads. One optional one-time purchase removes ads
+- Subscription: None
+- Account needed: No
+- Works offline: Yes, for the paintings that come with the app
+- Paintings: Over 200, with more added regularly
+- Made for: Adults and seniors. Not directed at children under 13
+- Developer: PrintableDrops
+
+## Links
+
+- [Get it on Google Play](https://play.google.com/store/apps/details?id=com.printabledrops.serenecanvas): the official listing
+- [About and FAQ](https://classic888ai.github.io/serene-canvas/about/): what is in the app, in plain language
+- [Privacy policy](https://classic888ai.github.io/serene-canvas/privacy.html): what the app does and does not collect
+
+## Other languages
+
+- [Español](https://classic888ai.github.io/serene-canvas/es/)
+- [Português](https://classic888ai.github.io/serene-canvas/pt/)
+- [Deutsch](https://classic888ai.github.io/serene-canvas/de/)
+- [Français](https://classic888ai.github.io/serene-canvas/fr/)
+- [Italiano](https://classic888ai.github.io/serene-canvas/it/)
+- [日本語](https://classic888ai.github.io/serene-canvas/ja/)

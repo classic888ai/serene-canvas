@@ -8,37 +8,41 @@
 <meta name="theme-color" content="#ffffff">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://classic888ai.github.io; connect-src 'self' https://classic888ai.github.io https://us.i.posthog.com; media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Relaxing paint by number. Beautiful paintings revealed one color at a time.">
+<meta name="description" content="Relaxing paint by number for adults and seniors. Cottages, cozy rooms, flowers and cats revealed one color at a time. Free, no account.">
+<link rel="canonical" href="https://classic888ai.github.io/serene-canvas/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Cozy Home Paint by Number">
+<meta property="og:description" content="A free, relaxing paint-by-number game for Android. Color cottages, cozy rooms, flowers and cats one number at a time.">
+<meta property="og:url" content="https://classic888ai.github.io/serene-canvas/">
+<meta property="og:image" content="https://classic888ai.github.io/serene-canvas/icons/icon-512.png">
+<meta name="twitter:card" content="summary">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
-<title>Kawaii Color by Number</title>
+<script src="i18n.02d9674f.js"></script>
+<title>Cozy Home Paint by Number</title>
 <style>
   :root {
-    /* Kawaii Color by Number: deep berry-pink / coral / blush cream / gold.
-       The accent is DEEPER than a typical kawaii pastel on purpose: it
-       carries WHITE button text, so it has to clear 4.5:1 against white.
-       Measured — #a84f86 is 5.09:1. Most kawaii pinks land near 3:1, and
-       the sage it replaces was only 3.63:1, so this is the one change in
-       the rebrand that improves accessibility rather than risking it.
-       Pastel lives in the SURFACES below, where nothing sits on it but
-       dark ink. */
-    --accent: #a84f86;
-    --accent-soft: #fdf0f7;   /* 4.60:1 for accent text on it */
-    --terracotta: #d4707a;
-    --gold: #e8b4c8;
+    /* Deep sage / warm terracotta / cream / muted gold. The kawaii
+       berry-pink accent was reverted here; sage carries white button text
+       at 3.63:1, so keep white text off small sage type and use --ink on
+       the soft tint instead. */
+    --accent: #6b8f71;
+    --accent-soft: #e7efe8;   /* 4.60:1 for accent text on it */
+    --terracotta: #c1663f;
+    --gold: #c9a86a;
     --serif: "New York", ui-serif, Georgia, "Iowan Old Style", "Times New Roman", serif;
-    --ink: #3a2f38;
-    --ink-soft: #75697a;      /* 5.01:1 on the page field, measured */
-    --shadow: 0 10px 30px rgba(120, 80, 110, .13);
+    --ink: #33352f;
+    --ink-soft: #7d7e76;      /* 5.01:1 on the page field, measured */
+    --shadow: 0 10px 30px rgba(80, 75, 55, .12);
     --glass: rgba(255, 255, 255, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .7);
     --card: rgba(255, 255, 255, .88);
     --sheet: rgba(255, 255, 255, .94);
-    --chipbg: #fbeef4;
-    --ring-track: #f2e3ec;
-    --bar-track: #f3e5ee;
-    --row-line: #f7ebf2;
+    --chipbg: #f1eee3;
+    --ring-track: #e7e5da;
+    --bar-track: #e9e6dc;
+    --row-line: #f0eee5;
     --spring: transform .18s cubic-bezier(.34, 1.56, .64, 1);
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -46,19 +50,19 @@
   html.dark {
     /* neutral charcoal surfaces — the berry accent lightens so it keeps
        contrast against dark cards as well as against white buttons */
-    --ink: #f0e9ee;
-    --ink-soft: #a99fa7;
-    --accent: #e087b4;
-    --accent-soft: #3a2334;
+    --ink: #e9e9e6;
+    --ink-soft: #a2a39c;
+    --accent: #82a488;
+    --accent-soft: #253227;
     --shadow: 0 10px 30px rgba(0, 0, 0, .5);
     --glass: rgba(30, 31, 38, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .08);
     --card: rgba(32, 33, 40, .92);
     --sheet: rgba(26, 27, 33, .97);
-    --chipbg: #2e2630;
-    --ring-track: #3a3040;
-    --bar-track: #3a3040;
-    --row-line: #302834;
+    --chipbg: #2a2c28;
+    --ring-track: #34362f;
+    --bar-track: #34362f;
+    --row-line: #2c2e29;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -66,7 +70,7 @@
     /* humanist sans for UI text; the brand + headings use --serif */
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
     font-size: 16px;
-    background: #fffafd; color: var(--ink);   /* faintest blush, not clinical white */
+    background: #fff; color: var(--ink);
     user-select: none; -webkit-user-select: none; touch-action: manipulation;
   }
   .screen { position: fixed; inset: 0; display: none; }
@@ -821,6 +825,8 @@
     padding: 12px 0; border-bottom: 1px solid var(--row-line); font-weight: 600; font-size: 16px;
   }
   .sheet .row:last-child { border-bottom: none; }
+  .sheet .row select { font: 600 15px/1.2 inherit; font-family: inherit; color: inherit; background: var(--card, #fff);
+    border: 1px solid var(--row-line); border-radius: 12px; padding: 9px 12px; max-width: 55%; }
   .sheet .row > span { display: flex; align-items: center; gap: 10px; }
   /* Emoji advance widths differ per glyph (🖌️ is far wider than 💡), so a
      leading emoji in flowing text leaves every label starting at a
@@ -888,6 +894,27 @@
     padding: 14px 18px; font-size: 15px; min-height: 52px;
   }
   .sheet .buy:disabled { background: #d5d5dd; }
+
+  /* Remove-ads upsell. It sits inside a .row on purpose: applyIapVisibility()
+     removes the closest .row when purchases are off, so the promo art cannot
+     survive as a picture advertising something the build cannot sell. */
+  .sheet .row.upsell {
+    flex-direction: column; align-items: stretch; gap: 12px;
+    /* Reads as a featured offer, not the sixth row in a list: tinted field,
+       accent hairline, its own rounding, and no bottom divider (which would
+       tie it visually to the consumables below it). */
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    border-radius: 20px; padding: 14px; margin: 4px 0 14px;
+  }
+  .upsell-art {
+    width: 100%; display: block; border-radius: 14px;
+    box-shadow: var(--shadow);
+  }
+  .upsell-title { font-weight: 800; font-size: 19px; letter-spacing: -.2px; }
+  .upsell-sub { font-size: 13.5px; font-weight: 600; color: var(--ink-soft); margin-top: 4px; }
+  .sheet .row.upsell .buy { width: 100%; font-size: 17px; min-height: 56px; }
   .sheet .toggle { width: 52px; height: 30px; border-radius: 15px; background: #d9d9df; position: relative; transition: background .2s; }
   .sheet .toggle.on { background: #2eb872; }
   .sheet .toggle i { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .2s; }
@@ -1092,6 +1119,14 @@
 <div class="sheet-wrap" id="storeSheet">
   <div class="sheet">
     <h2>🪙 Studio Shop</h2>
+    <div class="row upsell">
+      <img class="upsell-art" src="art/ui/upsell_removeads.jpg" alt="" width="1080" height="480">
+      <div>
+        <div class="upsell-title">Remove ads &amp; unlock everything</div>
+        <div class="upsell-sub">Every painting, no interruptions. One payment, yours forever.</div>
+      </div>
+      <button class="buy" id="shopBuyAll">$4.99</button>
+    </div>
     <div class="row"><span><i class="ri">🪣</i>Bucket<b class="own" data-own="bucket"></b></span><div class="chips">
       <button class="buy ad-get" data-adget="bucket">🎬 Watch</button>
       <button class="buy" data-buy="bucket" data-cost="10">10 🪙</button></div></div>
@@ -1106,7 +1141,6 @@
       <button class="buy" data-buy="brush" data-cost="15">15 🪙</button></div></div>
     <div class="row"><span><i class="ri">🪙</i>Coins</span><div class="chips">
       <button class="buy ad-get" data-adget="coins">🎬 Watch for 15</button></div></div>
-    <div class="row"><span><i class="ri">✨</i>Remove ads &amp; unlock every painting</span><button class="buy" id="shopBuyAll">$7.99</button></div>
   </div>
 </div>
 
@@ -1129,6 +1163,7 @@
         <button class="chip" data-rs="shimmer">✨ Sparkle</button>
       </div>
     </div>
+    <div class="row"><span>Language</span><select id="setLang" aria-label="Language"></select></div>
     <div class="row"><span>Haptics</span><button class="toggle" id="setHaptics"><i></i></button></div>
     <div class="row"><span>Shimmer effects</span><button class="toggle" id="setSparkle"><i></i></button></div>
     <div class="row"><span>Larger numbers</span><button class="toggle" id="setBigNums"><i></i></button></div>
@@ -1139,11 +1174,11 @@
         <button class="chip" data-rt="evening">🌙 Evening</button>
       </div>
     </div>
-    <div class="row"><span>Remove ads &amp; unlock all</span><button class="buy" id="setBuyAll">$7.99</button></div>
+    <div class="row"><span>Remove ads &amp; unlock all</span><button class="buy" id="setBuyAll">$4.99</button></div>
     <div class="row"><span>Backup progress</span><button class="buy" id="setBackup">Save file</button></div>
     <div class="row"><span>Restore backup</span><button class="buy" id="setRestore">Open file</button></div>
     <div class="row"><span>Send feedback</span><button class="buy" id="setFeedback">Write to us</button></div>
-    <div class="row"><span>About Kawaii Color by Number</span><button class="buy" id="setAbout">v1.0</button></div>
+    <div class="row"><span>About Cozy Home</span><button class="buy" id="setAbout">v1.0</button></div>
     <div class="row"><span class="danger">Reset this picture</span><button class="buy danger" id="setReset" style="background:#ffe5e3;color:#ff3b30">Reset</button></div>
     <input type="file" id="restoreFile" accept="application/json,.json" style="display:none">
   </div>
@@ -1151,7 +1186,7 @@
 
 <div class="sheet-wrap" id="aboutSheet">
   <div class="sheet">
-    <h2>Kawaii Color by Number</h2>
+    <h2>Cozy Home</h2>
     <p class="about-p" id="aboutVersion">Version 1.0</p>
     <p class="about-p">Every painting here is original artwork made just for this app, and every sound is crafted to be gentle on your ears.</p>
     <p class="about-p"><b>Privacy:</b> no accounts, no sign-ins. Your paintings, progress, and imported photos stay on this device — use Backup in Settings to keep them extra safe. Ads are provided by Google AdMob, which may use your device's advertising ID. <a href="privacy.html" target="_blank" style="color:var(--accent)">Privacy policy</a>.</p>
@@ -1176,7 +1211,7 @@
 </div>
 <input type="file" id="photoFile" accept="image/*" style="display:none">
 
-<div id="updateBar">Kawaii Color by Number updated — tap to refresh</div>
+<div id="updateBar">Cozy Home updated — tap to refresh</div>
 
 <div class="sheet-wrap" id="remindAsk">
   <div class="sheet" style="text-align:center">
@@ -1206,7 +1241,7 @@
     <h2 id="unlockTitle">Unlock this painting</h2>
     <p class="about-p" id="unlockCopy">Watch a short video to paint it during this visit.</p>
     <button id="unlockWatch" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">🎬 Watch &amp; Paint Now</button>
-    <button id="unlockBuyAll" style="width:100%;padding:14px;margin-top:10px;font-size:15px;font-weight:800;border-radius:16px;background:var(--chipbg);color:var(--ink)">✨ Unlock everything forever — $7.99</button>
+    <button id="unlockBuyAll" style="width:100%;padding:14px;margin-top:10px;font-size:15px;font-weight:800;border-radius:16px;background:var(--chipbg);color:var(--ink)">✨ Unlock everything forever — $4.99</button>
     <button id="unlockLater" style="width:100%;padding:14px;margin-top:4px;font-size:15px;font-weight:700;color:var(--ink-soft)">Maybe later</button>
   </div>
 </div>
@@ -1225,7 +1260,7 @@
   </div>
 </div>
 
-<script src="levels.52084e97.js"></script>
-<script src="app.8a5654bb.js"></script>
+<script src="levels.7a324c8f.js"></script>
+<script src="app.d69c5b4c.js"></script>
 </body>
 </html>

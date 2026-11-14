@@ -14,7 +14,7 @@ const STARTING_PROFILE = {
   coins: 30,
   imagesCompleted: 0,
   ftueDone: false,
-  removeAds: false,   // $7.99 IAP: no banner + whole catalog forever
+  removeAds: false,   // $4.99 IAP: no banner + whole catalog forever
   boosters: { bucket: 3, bomb: 1, brush: 1, hint: 3 },
   opens: 0,               // app launches — gates the one-time reminder ask
   askedReminders: false,
@@ -38,7 +38,7 @@ const el = (tag, className, text) => {
 // (Sentry / Firebase / PostHog) without touching call sites.
 // Events buffer locally (sp_events) exactly as before; when a PostHog key
 // is present they also flush upstream in batches. Empty key = pure no-op,
-// so this ships dark and lights up the moment Terry pastes the key from
+// so this ships dark and lights up the moment the owner pastes the key from
 // posthog.com project settings. Distinct id is a random install id — no
 // personal data, resettable by clearing app storage.
 const POSTHOG_KEY = '';                       // e.g. 'phc_XXXX' — off until set
@@ -105,11 +105,55 @@ const ADMOB = {
     id: 'ca-app-pub-6843582433295495/2438135651',       // LIVE
     testing: false,
   },
+  interstitial: {
+    id: 'ca-app-pub-6843582433295495/3768288338',       // LIVE
+    testing: false,
+  },
 };
 const ADMOB_TEST_PREFIX = 'ca-app-pub-3940256099942544/';
 const ADMOB_TEST_IDS = {                     // Google's public test units
   banner: 'ca-app-pub-3940256099942544/6300978111',
   rewarded: 'ca-app-pub-3940256099942544/5224354917',
+  interstitial: 'ca-app-pub-3940256099942544/1033173712',
+};
+
+// Interstitial policy. These numbers are the difference between revenue and
+// a suspension, so they live together with the reasoning.
+//
+// Play's Better Ads Experiences policy allows interstitials only at NATURAL
+// BREAKS, and the examples Google gives are end-of-level and end-of-chapter
+// — i.e. AFTER the thing the player asked for, not in front of it. An ad on
+// entry is the more aggressive placement: it delays the tap that was just
+// made. It is not forbidden (a level boundary is a break either way), but it
+// is the side of the line that gets looked at, so it is capped hard here.
+// Non-opt-in interstitials must also be closeable within 15s — AdMob's own
+// creatives handle that; do not build a custom one.
+//
+// Rewarded ads are OPT-IN and exempt from all of this. The unlock flow is
+// untouched.
+//
+// Every guard below fails OPEN: an interstitial must never be the reason a
+// player cannot paint.
+const INTERSTITIAL = {
+  onOpen: true,        // an ad entering a painting
+  onExit: true,        // and one leaving it
+  onNext: true,        // "next painting" from the win panel is an exit too
+  graceOpens: 1,       // the first painting a new player opens is free
+  // Owner's setting: one free image, then an ad on every entry and every
+  // exit — roughly two per painting. Deliberate and reaffirmed, so no
+  // per-open throttle. The floor below is NOT a softening of that: it only
+  // ever fires when two ads would land within seconds of each other, which
+  // is the one pattern Google's policy names outright. Enter a painting,
+  // bounce straight back out, and you get one ad instead of two; paint for
+  // longer than the floor and you get both.
+  // Scoped to ONE painting visit: an enter-ad followed within this many
+  // seconds by an exit-ad for the SAME painting collapses to one. A blanket
+  // time floor looked equivalent and was not — it also swallowed the entry
+  // ad of the NEXT painting (you leave, see an ad, tap another painting a
+  // few seconds later, and the entry ad silently never fires). Measured,
+  // not assumed: with a blanket floor the entry placement fired zero times
+  // across a normal session.
+  bounceSeconds: 20,
 };
 
 // DEV SWITCH — set true while testing on an emulator or a debug build.
@@ -136,9 +180,15 @@ function admobPlugin() {
   } catch { return null; }
 }
 
+function AdMobEvents(plugin, name, fn) { return plugin.addListener(name, fn); }
+
 const Ads = {
   bannerOn: false,
   rewardedReady: false,
+  interstitialReady: false,
+  _lastInterstitialAt: 0,
+  _lastAdPlacement: null,
+  _lastAdLevelId: null,
   _plugin: null,
 
   async init() {
@@ -166,6 +216,7 @@ const Ads = {
       this._reserve(60);              // sensible default until the size event
       $('adBanner').style.display = 'none';   // native view replaces the slot
       this._prepareRewarded();
+      this._prepareInterstitial();
     } catch { this._webBanner(); }    // ad failure must never break the app
   },
   _reserve(h) {
@@ -194,6 +245,75 @@ const Ads = {
         { adId: ru.id, isTesting: ru.isTesting });
       this.rewardedReady = true;
     } catch { this.rewardedReady = false; }
+  },
+  async _prepareInterstitial() {
+    if (profile.removeAds) return;
+    try {
+      const iu = adUnit('interstitial');
+      await this._plugin.prepareInterstitial({ adId: iu.id, isTesting: iu.isTesting });
+      this.interstitialReady = true;
+    } catch { this.interstitialReady = false; }
+  },
+  // ALWAYS calls done(), on every path. An interstitial is a tax on a tap
+  // the player already made; if anything at all goes wrong — no plugin, no
+  // fill, offline, a throw inside the plugin — they paint immediately. The
+  // rewarded flow can afford to refuse (the player is buying something with
+  // their attention); this one cannot.
+  async showInterstitial(placement, done, levelId) {
+    const go = () => { try { done(); } catch { /* never strand the player */ } };
+    if (profile.removeAds) return go();
+    if (!IS_NATIVE || !this._plugin || !navigator.onLine) return go();
+    Analytics.track('interstitial_start', { placement });
+    let handles = [];
+    const cleanup = () => {
+      for (const h of handles) { try { h.remove(); } catch { /* gone */ } }
+      handles = [];
+    };
+    let settled = false;
+    const finish = (why) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      Analytics.track('interstitial_done', { placement, why });
+      this._lastInterstitialAt = Date.now();
+      this._lastAdPlacement = placement;
+      this._lastAdLevelId = levelId || null;
+      this._prepareInterstitial();       // single use, same as rewarded
+      go();
+    };
+    // addListener resolves a HANDLE, not the handle itself (Capacitor 6) —
+    // the same trap that leaked listeners in the rewarded flow.
+    try {
+      handles = await Promise.all([
+        AdMobEvents(this._plugin, 'interstitialAdDismissed', () => finish('dismissed')),
+        AdMobEvents(this._plugin, 'interstitialAdFailedToShow', () => finish('failed')),
+      ]);
+    } catch { /* listeners unavailable; the promise below still settles */ }
+    // Watchdog: if neither the promise nor a listener reports back, the
+    // player is staring at their own tap doing nothing. 8s then proceed.
+    const watchdog = setTimeout(() => finish('timeout'), 8000);
+    try {
+      await this._plugin.showInterstitial();
+      finish('shown');
+    } catch {
+      Analytics.track('interstitial_nofill', { placement });
+      finish('nofill');
+    } finally { clearTimeout(watchdog); }
+  },
+  // Should this open pay a toll? Grace first, then both caps.
+  interstitialDue(placement, levelId) {
+    if (profile.removeAds) return false;
+    const on = { open: INTERSTITIAL.onOpen, exit: INTERSTITIAL.onExit, next: INTERSTITIAL.onNext };
+    if (!on[placement]) return false;
+    if ((profile.levelOpens || 0) < INTERSTITIAL.graceOpens) return false;
+    // collapse an enter/exit pair on the same painting when the player
+    // bounced straight back out
+    if (placement !== 'open' && this._lastAdPlacement === 'open'
+        && levelId && this._lastAdLevelId === levelId
+        && Date.now() - (this._lastInterstitialAt || 0) < INTERSTITIAL.bounceSeconds * 1000) {
+      return false;
+    }
+    return true;
   },
   async showRewarded(kind, onReward) {
     Analytics.track('rewarded_start', { kind });
@@ -275,7 +395,7 @@ const Ads = {
   },
 };
 
-// In-app purchase seam: remove_ads_forever ($7.99) — no banner + the whole
+// In-app purchase seam: remove_ads_forever ($4.99) — no banner + the whole
 // catalog unlocked permanently. Rewarded videos REMAIN available after
 // purchase (bonus boosters are always ad-earned). On native this becomes
 // Google Play Billing (docs/PLAY_SUBMISSION.md §IAP); the web/dev build
@@ -283,20 +403,125 @@ const Ads = {
 // LAUNCH BUILD SHIPS WITHOUT IN-APP PURCHASE — ads only. Every purchase
 // surface is removed from the DOM at boot (applyIapVisibility). Flip this
 // to true and wire Play Billing (docs/PLAY_SUBMISSION.md §2b) to bring the
-// $7.99 remove-ads back; the IAP object and profile.removeAds handling
+// $4.99 remove-ads back; the IAP object and profile.removeAds handling
 // below stay intact so that is a one-line change.
-const IAP_ENABLED = false;
+// TRUE from build 13. The product does not exist in Play Console yet, and
+// that is fine: cordova-plugin-purchase fetches it at RUNTIME, so the moment
+// `remove_ads_forever` is created and ACTIVATED the app starts selling it —
+// no further build. Until then the Buy button reports "unavailable", which
+// is why build 13 goes to INTERNAL TESTING and is not promoted to
+// production until the product is live and a test purchase has gone through.
+const IAP_ENABLED = true;
+
+// Google Play Billing, direct — no third-party service, no extra account.
+// cordova-plugin-purchase v13 talks to Play Billing itself and exposes the
+// global CdvPurchase once Cordova's bridge has loaded (Capacitor injects
+// that on native builds only).
+//
+// Product id must match the one created in Play Console EXACTLY, and it is
+// permanent there.
+const IAP_PRODUCT = 'remove_ads_forever';
+
+// Play is the source of truth for whether ads are off — never localStorage
+// alone. profile.removeAds is a CACHE so the app can boot ad-free offline;
+// store.owned() overwrites it on every launch. That is what makes
+// reinstall-restore work (a reinstall wipes localStorage) and what makes a
+// refund actually re-lock the app.
+const Billing = {
+  ready: false,
+  _store: null,
+  async init() {
+    if (!IAP_ENABLED || !IS_NATIVE) return;
+    try {
+      const CP = await this._waitForBridge();
+      if (!CP) return;
+      const { store, ProductType, Platform } = CP;
+      this._store = store;
+      store.register([{
+        id: IAP_PRODUCT,
+        type: ProductType.NON_CONSUMABLE,
+        platform: Platform.GOOGLE_PLAY,
+      }]);
+      // No receipt validator configured, so approved transactions are
+      // finished directly. finish() is the ACKNOWLEDGEMENT Google requires
+      // within 3 days — skip it and Play silently refunds the purchase.
+      store.when()
+        .approved((t) => { try { t.finish(); } catch { /* retried next launch */ } })
+        .finished(() => this.refresh())
+        .productUpdated(() => this.refresh());
+      store.error(() => { /* never surface raw store errors to a painter */ });
+      await store.initialize([Platform.GOOGLE_PLAY]);
+      this.ready = true;
+      this.refresh();
+    } catch { this.ready = false; }
+  },
+  // Cordova's bridge is not up at script-eval time; poll briefly rather than
+  // racing it. Native only, so this never delays the web build.
+  _waitForBridge(tries = 40) {
+    return new Promise((resolve) => {
+      const tick = (n) => {
+        if (window.CdvPurchase && window.CdvPurchase.store) return resolve(window.CdvPurchase);
+        if (n <= 0) return resolve(null);
+        setTimeout(() => tick(n - 1), 250);
+      };
+      tick(tries);
+    });
+  },
+  // Runs on launch and after every store event. Grants on a fresh device
+  // AND revokes after a refund — the revoke half is the one that is easy to
+  // forget and the one Play checks for.
+  refresh() {
+    if (!this._store) return;
+    let owns = false;
+    try { owns = !!this._store.owned(IAP_PRODUCT); } catch { return; }
+    if (owns !== !!profile.removeAds) {
+      profile.removeAds = owns;
+      saveNow();
+      if (owns) { Ads.hideBanner(); }
+      Analytics.track('iap_sync', { owns });
+    }
+    this.loadPrice();
+    syncOwnedUI();
+  },
+  // Show PLAY's localized price, never a hardcoded dollar string — a euro
+  // buyer seeing "$4.99" next to a euro charge is both wrong and a listing
+  // problem. The constant in IAP.PRICE is only an offline fallback.
+  loadPrice() {
+    try {
+      const p = this._store && this._store.get(IAP_PRODUCT);
+      const offer = p && p.getOffer && p.getOffer();
+      const phase = offer && offer.pricingPhases && offer.pricingPhases[0];
+      if (phase && phase.price) IAP.PRICE = phase.price;
+    } catch { /* keep the fallback */ }
+  },
+  buy() {
+    if (!this.ready) { toast('Purchases are unavailable right now'); return; }
+    try {
+      const p = this._store.get(IAP_PRODUCT);
+      const offer = p && p.getOffer && p.getOffer();
+      if (!offer) { toast('Purchases are unavailable right now'); return; }
+      offer.order();      // grant happens via the approved/finished chain
+    } catch { Analytics.track('iap_fail', {}); toast('Purchase could not be completed'); }
+  },
+  async restore() {
+    if (!this.ready) return;
+    try {
+      await this._store.restorePurchases();
+      this.refresh();
+      toast(profile.removeAds ? 'Purchases restored — thank you! 💚'
+                              : 'No previous purchase found on this account');
+    } catch { toast('Could not reach the store'); }
+  },
+};
 
 const IAP = {
-  PRICE: '$7.99',
+  PRICE: '$4.99',
   owned() { return !!profile.removeAds; },
   buy() {
     if (this.owned()) { toast('Already unlocked — thank you! 💚'); return; }
     Analytics.track('iap_start', {});
     if (IS_NATIVE) {
-      // Google Play Billing flow lands here with the store build
-      // (product id: remove_ads_forever); grant() runs on purchase success
-      toast('Purchasing arrives with the store build');
+      Billing.buy();
       return;
     }
     this.grant();   // web/dev placeholder — the store build charges first
@@ -316,6 +541,16 @@ function syncOwnedUI() {
   for (const id of ['setBuyAll', 'shopBuyAll']) {
     const b = $(id);
     if (b) { b.textContent = owned ? '✓ Owned' : IAP.PRICE; b.disabled = owned; }
+  }
+  // unlockBuyAll carries the price inside a sentence, so it was the one
+  // button syncOwnedUI never touched — it would have kept showing the
+  // hardcoded fallback after Play returned a different (or localized)
+  // price. Rebuilt from IAP.PRICE like the others.
+  const u = $('unlockBuyAll');
+  if (u) {
+    u.textContent = owned ? '✓ You own every painting'
+      : `✨ Unlock everything forever — ${IAP.PRICE}`;
+    u.disabled = owned;
   }
 }
 // the web build (GitHub Pages, dev preview) has no notification plugin, so
@@ -419,10 +654,10 @@ const Notify = {
     } catch { /* never fatal */ }
   },
   copyFor(k, dayNumber) {
-    const c = REMINDER_COPY[(k - 1) % REMINDER_COPY.length];
+    const c = REMINDER_COPY[(k - 1) % REMINDER_COPY.length];   // already translated by applyLocale()
     const id = dailyLevelIdFor(dayNumber);
     const lvl = id && LEVELS.find((l) => l.id === id);
-    const name = lvl ? lvl.name : 'a new painting';
+    const name = lvl ? lvl.name : tr('a new painting');
     return { title: c.t.replace('{name}', name), body: c.b.replace('{name}', name) };
   },
   async reschedule() {
@@ -491,6 +726,7 @@ if (!['painting', 'shimmer'].includes(profile.settings.revealStyle)) {
   profile.settings.revealStyle = 'painting';
 }
 profile.removeAds = !!profile.removeAds;
+profile.levelOpens = profile.levelOpens || 0;
 profile.seenUnlockExplainer = !!profile.seenUnlockExplainer;
 delete profile.unlocked;   // retired pre-release model (permanent ad unlocks)
 // dark mode: first run follows the device preference, then the toggle rules
@@ -582,28 +818,37 @@ function dailyLevelId() {
 }
 const CATS = {
   myphotos:   { label: 'My Photos',   icon: '\uD83D\uDCF7', bg: '#f2ede4' },
-  // Order here IS the shelf + circle order. Homes leads: it is the app
-  // icon's subject and the listing's headline promise, so the first shelf
-  // should pay that off before the player scrolls. Zodiac sets sit at the
-  // bottom (niche taste vs. the universal homes/florals/animals), just
-  // above the always-last My Photos.
-  // Kawaii leads the library: the most-searched theme in the category
-  // and the strongest visual hook on the shelf strip.
-  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
+  // Order here IS the shelf + circle order, AND it feeds the free-set
+  // allocator (buildFreeSet weights depth by shelf rank), so the top of
+  // this list gets both the attention and the free paintings.
+  //
+  // Ordered for the HOUSE audience, on evidence: the store experiment put
+  // the house listing 2.25x ahead on install clicks. That sample is too
+  // small to be significant alone, but it agrees with the visitor drop that
+  // followed the kawaii rename, and 132 of the 219 paintings are
+  // houses/rooms/florals. Whatever the listing promises must be the first
+  // thing inside the app — an install that lands on a kawaii shelf after
+  // tapping a cottage icon is a bounce.
+  //
+  // The cottagecore shelves lead as a block: the house, the rooms in it,
+  // the farmhouse, then the plants and still lifes on its shelves. Kawaii
+  // keeps its shelf but stops leading.
   homes:      { label: 'Homes',       icon: '\uD83C\uDFE1', bg: '#f5f0e8' },
+  cats:       { label: 'Cats',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
   interiors:  { label: 'Interiors',   icon: '\uD83D\uDECB', bg: '#f3eee8' },
   farmhouse:  { label: 'Farmhouse',   icon: '\uD83D\uDC04', bg: '#f2efe7' },
-  flowers:    { label: 'Flowers',     icon: '\uD83C\uDF38', bg: '#f6eef0' },
   botanical:  { label: 'Botanical',   icon: '\uD83C\uDF3F', bg: '#edf2ec' },
-  mandalas:   { label: 'Mandalas',    icon: '\uD83E\uDEB7', bg: '#efe9f2' },
-  animals:    { label: 'Animals',     icon: '\uD83D\uDC3E', bg: '#f0ede6' },
-  pets:       { label: 'Pets',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
-  birds:      { label: 'Birds',       icon: '\uD83D\uDC26', bg: '#edf1ea' },
-  landscapes: { label: 'Landscapes',  icon: '\uD83C\uDFDE', bg: '#eef2ea' },
   stilllife:  { label: 'Still Life',  icon: '\uD83C\uDFFA', bg: '#f2eee9' },
+  flowers:    { label: 'Flowers',     icon: '\uD83C\uDF38', bg: '#f6eef0' },
+  landscapes: { label: 'Landscapes',  icon: '\uD83C\uDFDE', bg: '#eef2ea' },
   coastal:    { label: 'Coastal',     icon: '\uD83C\uDF0A', bg: '#eaf0f3' },
+  birds:      { label: 'Birds',       icon: '\uD83D\uDC26', bg: '#edf1ea' },
+  pets:       { label: 'Pets',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
+  animals:    { label: 'Animals',     icon: '\uD83D\uDC3E', bg: '#f0ede6' },
+  mandalas:   { label: 'Mandalas',    icon: '\uD83E\uDEB7', bg: '#efe9f2' },
+  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
   // Seasonal shelves. Safe to declare with no paintings — buildGallery
-  // filters to categories that have levels, so these stay invisible until
+  // filters to categories that HAVE levels, so these stay invisible until
   // the remote catalog drops art into them, then appear WITHOUT an app
   // update. Their events below are dormant on the same rule.
   christmas:  { label: 'Christmas',   icon: '\uD83C\uDF84', bg: '#eef2ec' },
@@ -612,6 +857,7 @@ const CATS = {
   autumn:     { label: 'Autumn',      icon: '\uD83C\uDF41', bg: '#f5efe6' },
   zodiac:     { label: 'Zodiac',      icon: '\uD83C\uDF19', bg: '#eaeaf2' },
   cnyzodiac:  { label: 'Chinese Zodiac', icon: '\uD83D\uDC09', bg: '#f4ebe8' },
+
 };
 let galleryFilter = 'all';
 
@@ -634,18 +880,23 @@ const EVENTS = [
   // listed before the long autumn season so they win when windows overlap.
   { id: 'xmas2026', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
     start: '2026-12-01', end: '2026-12-26' },
+  // New Year: the Homes shelf is the product, so it gets its own 28-day slot
+  // between Christmas and Lunar New Year (a Play event needs matching in-app
+  // content for its whole run).
+  { id: 'newyear2027', label: '\uD83C\uDFE1 New Year Homes', cat: 'homes',
+    start: '2026-12-26', end: '2027-01-23' },
   { id: 'xmas2027', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
     start: '2027-12-01', end: '2027-12-26' },
   { id: 'xmas2028', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
     start: '2028-12-01', end: '2028-12-26' },
   { id: 'easter2027', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
-    start: '2027-03-14', end: '2027-04-04' },   // Easter Mar 28 2027
+    start: '2027-03-08', end: '2027-04-04' },   // Easter Mar 28 2027; 28 days to match a Play event
   { id: 'easter2028', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
     start: '2028-04-02', end: '2028-04-16' },   // Easter Apr 16 2028
   { id: 'easter2029', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
     start: '2029-03-18', end: '2029-04-01' },   // Easter Apr 1 2029
   { id: 'mday2027', label: "\uD83D\uDC90 For Mother's Day", cat: 'mothersday',
-    start: '2027-04-26', end: '2027-05-10' },   // 2nd Sunday May 9 2027
+    start: '2027-04-13', end: '2027-05-10' },   // 2nd Sunday May 9 2027; 28 days
   { id: 'mday2028', label: "\uD83D\uDC90 For Mother's Day", cat: 'mothersday',
     start: '2028-05-01', end: '2028-05-15' },   // May 14 2028
   { id: 'fall2026', label: '\uD83C\uDF41 Autumn Colors', cat: 'autumn',
@@ -653,6 +904,27 @@ const EVENTS = [
   { id: 'fall2027', label: '\uD83C\uDF41 Autumn Colors', cat: 'autumn',
     start: '2027-09-22', end: '2027-11-30' },
 ];
+// ---- localization -----------------------------------------------------------
+// Painting names, shelf names, event names and reminder copy are data, not DOM,
+// so they are translated once here. The English name is kept (nameEn) so
+// search still finds a painting by either spelling.
+// dates follow the APP language (Settings > Language), not just the phone's
+window.DATE_LOCALE = { es: 'es', pt: 'pt-BR', de: 'de-DE', fr: 'fr-FR', it: 'it-IT', ja: 'ja-JP' }[window.LANG];
+function localizeLevel(l) {
+  if (!l || l.nameEn) return l;
+  l.nameEn = l.name;
+  l.name = tr(l.name);
+  return l;
+}
+function applyLocale() {
+  if (window.LANG === 'en') { LEVELS.forEach((l) => { l.nameEn = l.name; }); return; }
+  LEVELS.forEach(localizeLevel);
+  for (const k in CATS) { CATS[k].labelEn = CATS[k].label; CATS[k].label = tr(CATS[k].label); }
+  EVENTS.forEach((e) => { e.label = tr(e.label); });
+  REMINDER_COPY.forEach((c) => { c.t = tr(c.t); c.b = tr(c.b); });
+}
+applyLocale();
+
 // player-created levels (photo import) — same shape as shipped levels
 const MAX_USER_LEVELS = 20;
 function loadUserLevels() {
@@ -664,6 +936,7 @@ function loadUserLevels() {
           Array.isArray(lv.palette) && typeof lv.cells === 'string' &&
           decodeCells(lv.cells).length === lv.width * lv.height) {
         lv.cat = 'myphotos';
+        if (/^My Photo \d+$/.test(lv.name)) lv.name = tr('My Photo {n}', { n: lv.name.slice(9) });
         LEVELS.push(lv);
       }
     } catch { /* skip corrupt entries */ }
@@ -671,7 +944,7 @@ function loadUserLevels() {
 }
 function userLevelCount() { return LEVELS.filter((l) => l.cat === 'myphotos').length; }
 function deleteUserLevel(id) {
-  if (!confirm('Delete this picture and its progress?')) return;
+  if (!confirm(tr('Delete this picture and its progress?'))) return;
   const ul = loadJSON('sp_user_levels', []).filter((l) => l && l.id !== id);
   try { localStorage.setItem('sp_user_levels', JSON.stringify(ul)); } catch { /* ignore */ }
   localStorage.removeItem('sp_prog_' + id);
@@ -1415,8 +1688,8 @@ function startUnlock(level) {
   Ads.showRewarded('unlock', () => {
     sessionUnlocks.add(level.id);       // this visit only — relocks next launch
     Analytics.track('unlock_done', { id: level.id });
-    toast(`${level.name} is open — enjoy your visit 🖼️`);
-    openLevel(level);
+    toast(tr('{name} is open — enjoy your visit 🖼️', { name: level.name }));
+    openLevel(level, { noAd: true });   // they just watched one
   });
 }
 
@@ -1440,8 +1713,19 @@ function offerUnlock(level) {
   Analytics.track('unlock_offer', { id: level.id, offline: !navigator.onLine });
 }
 
-function openLevel(level) {
+function openLevel(level, opts) {
   if (isLocked(level)) { offerUnlock(level); return; }
+  // The interstitial gate lives HERE, not at the twelve call sites, so a
+  // new way of opening a painting cannot silently skip it — or silently
+  // double it. opts.noAd is for the paths where an ad would be wrong:
+  // straight after a rewarded video (back-to-back ads is the clearest
+  // policy problem there is) and after a deliberate reset.
+  if (!(opts && opts.noAd) && Ads.interstitialDue('open', level.id)) {
+    profile.levelOpens = (profile.levelOpens || 0) + 1;
+    Ads.showInterstitial('open', () => openLevel(level, { noAd: true }), level.id);
+    return;
+  }
+  profile.levelOpens = (profile.levelOpens || 0) + 1;
   G.level = level;
   G.cells = decodeCells(level.cells);
   const W = level.width, H = level.height;
@@ -1787,7 +2071,7 @@ function updateSwatch(n) {
   b.classList.toggle('done', done);
   b.querySelector('.core').textContent = done ? '✓' : p.n;
   const lb = b.querySelector('.left');
-  if (lb) lb.textContent = `${p.count - G.perColor[n]} left`;
+  if (lb) lb.textContent = tr('{n} left', { n: p.count - G.perColor[n] });
   if (done && !wasDone) {
     b.classList.add('justDone');
     setTimeout(() => {
@@ -1867,7 +2151,7 @@ const FTUE = {
     this.active = true; this.step = 1; this.fills = 0;
     $('ftue').classList.add('on');
     $('ftueHand').style.display = '';
-    this.say(`Tap the dark cells numbered ${G.selected} to paint them 🖌️`);
+    this.say(tr('Tap the dark cells numbered {n} to paint them 🖌️', { n: G.selected }));
     Analytics.track('ftue_start', {});
   },
   say(msg) { $('ftueMsg').textContent = msg; },
@@ -1975,11 +2259,11 @@ function updateToolButtons() {
 function armTool(key) {
   const ic = profile.imagesCompleted;
   if (key === 'bomb' && ic < UNLOCKS.bomb && profile.boosters.bomb === 0) {
-    toast(`Paint ${UNLOCKS.bomb - ic} more picture(s) to unlock THE BOMB 💣 — or grab one with a video 🎬`);
+    toast(tr('Paint {n} more picture(s) to unlock THE BOMB 💣 — or grab one with a video 🎬', { n: UNLOCKS.bomb - ic }));
     openStore(); return;
   }
   if (key === 'brush' && ic < UNLOCKS.brush && profile.boosters.brush === 0) {
-    toast(`Paint ${UNLOCKS.brush - ic} more picture(s) to unlock the Brush 🖌️ — or grab one with a video 🎬`);
+    toast(tr('Paint {n} more picture(s) to unlock the Brush 🖌️ — or grab one with a video 🎬', { n: UNLOCKS.brush - ic }));
     openStore(); return;
   }
   if (key !== 'eraser' && profile.boosters[key] === 0) { openStore(); return; }
@@ -2740,7 +3024,7 @@ function buildGallery() {
     }
     // no count here on purpose — a number caps the sense of how much there
     // is and discourages scrolling; let the shelf just keep going
-    if (isEvent) head.appendChild(el('span', 'event-count', `Ends in ${eventDaysLeft(ev)}d`));
+    if (isEvent) head.appendChild(el('span', 'event-count', tr('Ends in {n}d', { n: eventDaysLeft(ev) })));
     sec.appendChild(head);
     const row = el('div', 'shelf-row');
     const populate = () => {
@@ -2752,7 +3036,7 @@ function buildGallery() {
         cc.appendChild(el('div', 'nm', 'New from photo'));
         cc.addEventListener('click', () => {
           if (userLevelCount() >= MAX_USER_LEVELS) {
-            toast(`Photo shelf is full (${MAX_USER_LEVELS}) \u2014 delete one to make room`);
+            toast(tr('Photo shelf is full ({n}) — delete one to make room', { n: MAX_USER_LEVELS }));
             return;
           }
           $('photoFile').click();
@@ -2897,7 +3181,7 @@ function buildGiftStrip() {
   const grow = el('span', 'grow');
   grow.appendChild(el('span', '',
     claimed ? 'Back tomorrow to keep it! ' : 'Daily gift ready '));
-  if (streak > 1) grow.appendChild(el('span', 'fire', `\uD83D\uDD25 ${streak}-day streak`));
+  if (streak > 1) grow.appendChild(el('span', 'fire', tr('🔥 {n}-day streak', { n: streak })));
   strip.appendChild(grow);
 
   // trailing-7-days calendar dots, streak-filled up to the last claim
@@ -2921,7 +3205,7 @@ function buildGiftStrip() {
     updateCoinUI(); saveSoon();
     Analytics.track('gift_claim', { streak: profile.streakCount, reward });
     Sound.colorDone();
-    toast(`+${reward} \uD83E\uDE99 ${profile.streakCount > 1 ? `\uD83D\uDD25 ${profile.streakCount}-day streak!` : 'See you tomorrow!'}`);
+    toast(`+${reward} \uD83E\uDE99 ${profile.streakCount > 1 ? tr('🔥 {n}-day streak!', { n: profile.streakCount }) : tr('See you tomorrow!')}`);
     buildGiftStrip();
   });
   strip.appendChild(btn);
@@ -2979,7 +3263,7 @@ function buildHero() {
     const evLvls = LEVELS.filter((l) => l.cat === ev0.cat);
     slides.push({
       cls: 'hero-pack', label: '\u23F3 LIMITED EVENT', name: ev0.label,
-      sub: `A limited collection \u2014 ends in ${eventDaysLeft(ev0)} days`,
+      sub: tr('A limited collection — ends in {n} days', { n: eventDaysLeft(ev0) }),
       go: 'Play now', arts: evLvls.slice(0, 3).length >= 2 ? evLvls.slice(0, 3) : [evLvls[0]],
       onTap: () => jumpToShelf(ev0.cat),
     });
@@ -2992,7 +3276,7 @@ function buildHero() {
   if (resume) {
     slides.push({
       cls: 'hero-continue', label: 'CONTINUE PAINTING', name: resume.l.name,
-      sub: `${Math.max(1, Math.round(resume.s.pct * 100))}% painted`,
+      sub: tr('{n}% painted', { n: Math.max(1, Math.round(resume.s.pct * 100)) }),
       go: 'Resume', arts: [resume.l],
       onTap: () => openLevel(resume.l),
     });
@@ -3015,7 +3299,7 @@ function buildHero() {
   if (almost && (!resume || almost.l.id !== resume.l.id) && almost.s.pct >= 0.3) {
     slides.push({
       cls: 'hero-continue', label: '\uD83C\uDFC1 SO CLOSE!', name: almost.l.name,
-      sub: `${Math.round(almost.s.pct * 100)}% \u2014 nearly finished`,
+      sub: tr('{n}% — nearly finished', { n: Math.round(almost.s.pct * 100) }),
       go: 'Finish it', arts: [almost.l],
       onTap: () => openLevel(almost.l),
     });
@@ -3024,23 +3308,30 @@ function buildHero() {
   // 4. Featured collection: rotates daily through the well-stocked shelves
   // (was hardcoded to Flowers back when that was the only full shelf)
   let featuredCat = null;
+  // The feature banner is the first thing a new install sees, so the
+  // rotation pool excludes the shelves that would contradict the listing.
+  // Zodiac and Chinese Zodiac are big enough to pass the >=3 test and were
+  // winning odd days — a cottage icon that opens onto an Aries banner is
+  // the same mismatch the shelf order was reordered to fix. They stay in
+  // the library; they just do not get to be the shop window.
+  const OFF_BRAND_HERO = ['myphotos', 'zodiac', 'cnyzodiac', 'kawaii'];
   const featurable = Object.keys(CATS).filter((c) =>
-    c !== 'myphotos' && LEVELS.filter((l) => l.cat === c).length >= 3);
+    !OFF_BRAND_HERO.includes(c) && LEVELS.filter((l) => l.cat === c).length >= 3);
   if (featurable.length) {
-    // Kawaii wins the feature slot half the time. The app is named for it,
-    // so a hero showing Coastal or Still Life on open contradicts the icon
-    // a player just tapped — the carousel is the first thing they see and
-    // it should confirm they opened the right app. Even days still rotate
-    // the other shelves, so the rest of the catalog stays discoverable.
+    // The feature slot leans HOUSE, for the same reason the shelf order
+    // does: it is the first thing a new install sees and it should confirm
+    // they opened the app the listing sold them. Odd days still rotate the
+    // whole catalog, so nothing gets buried.
     const day = Math.floor(Date.now() / 86400000);
-    featuredCat = (day % 2 === 0 && CATS.kawaii &&
-                   LEVELS.some((l) => l.cat === 'kawaii'))
-      ? 'kawaii'
+    const houseFirst = ['homes', 'interiors', 'farmhouse'].filter(
+      (c) => LEVELS.filter((l) => l.cat === c).length >= 3);
+    featuredCat = (day % 2 === 0 && houseFirst.length)
+      ? houseFirst[Math.floor(day / 2) % houseFirst.length]
       : featurable[day % featurable.length];
     const fl = LEVELS.filter((l) => l.cat === featuredCat);
     slides.push({
       cls: 'hero-pack',
-      label: `${CATS[featuredCat].icon} FEATURED COLLECTION`,
+      label: `${CATS[featuredCat].icon} ${tr('FEATURED COLLECTION')}`,
       name: CATS[featuredCat].label,
       sub: 'A collection to lose yourself in', go: 'Explore',
       arts: [fl[1], fl[0], fl[2]].filter(Boolean),
@@ -3055,7 +3346,7 @@ function buildHero() {
     const cat = others[Math.floor(Date.now() / 86400000) % others.length];
     const catLvls = LEVELS.filter((l) => l.cat === cat);
     slides.push({
-      cls: 'hero-daily', label: `${CATS[cat].icon} ${CATS[cat].label.toUpperCase()} SHELF`,
+      cls: 'hero-daily', label: `${CATS[cat].icon} ${tr('{cat} SHELF', { cat: CATS[cat].label.toUpperCase() })}`,
       name: CATS[cat].label,
       sub: 'Something quiet to paint',
       go: 'Browse', arts: catLvls.slice(0, 3), onTap: () => jumpToShelf(cat),
@@ -3063,11 +3354,11 @@ function buildHero() {
   }
 
   // 6. Start something new: a fresh untouched picture
-  // prefer an untouched KAWAII picture when there is one — same reason as
-  // the feature slot above
+  // Prefer an untouched HOUSE picture — same reason as the feature slot.
   const freshAll = summaries.filter((e) => !e.s.done && e.s.pct === 0 && e.l.cat !== 'myphotos');
-  const freshKaw = freshAll.filter((e) => e.l.cat === 'kawaii');
-  const fresh = freshKaw.length ? freshKaw : freshAll;
+  const HOUSEY = ['homes', 'interiors', 'farmhouse', 'botanical', 'stilllife'];
+  const freshHouse = freshAll.filter((e) => HOUSEY.includes(e.l.cat));
+  const fresh = freshHouse.length ? freshHouse : freshAll;
   if (fresh.length) {
     const pick = fresh[Math.floor(Date.now() / 86400000 * 7) % fresh.length];
     slides.push({
@@ -3210,7 +3501,7 @@ function matchLevels(q) {
     // finds Lavender Dance even though neither its title nor its shelf
     // says so. Titles alone describe what a painting is CALLED, not what
     // it is OF.
-    return hit(l.name.toLowerCase()) || hit(cat.toLowerCase()) || hit(l.kw || '');
+    return hit(l.name.toLowerCase()) || hit((l.nameEn || '').toLowerCase()) || hit(cat.toLowerCase()) || hit((CATS[l.cat] && CATS[l.cat].labelEn || '').toLowerCase()) || hit(l.kw || '');
   });
 }
 
@@ -3241,7 +3532,7 @@ function runSearch(q) {
     const empty = el('div');
     empty.id = 'searchEmpty';
     empty.appendChild(el('div', 'big', '🔍'));
-    empty.appendChild(el('p', 'about-p', `No paintings match “${q.trim()}”.`));
+    empty.appendChild(el('p', 'about-p', tr('No paintings match “{q}”.', { q: q.trim() })));
     empty.appendChild(el('p', 'about-p', 'Try a colour, a place, or a season.'));
     body.appendChild(empty);
   } else {
@@ -3289,7 +3580,7 @@ $('searchClear').addEventListener('click', () => {
 function prettyDate(ts) {
   if (!ts) return '';
   try {
-    return new Date(ts).toLocaleDateString(undefined,
+    return new Date(ts).toLocaleDateString(window.DATE_LOCALE,
       { year: 'numeric', month: 'long', day: 'numeric' });
   } catch { return ''; }
 }
@@ -3303,7 +3594,7 @@ function buildWall() {
     .sort((a, b) => b.s.ts - a.s.ts);
 
   $('wallCount').textContent = done.length
-    ? `${done.length} ${done.length === 1 ? 'painting' : 'paintings'}`
+    ? (done.length === 1 ? tr('1 painting') : tr('{n} paintings', { n: done.length }))
     : 'Nothing hung yet';
 
   // earned collection badges — permanent trophies above the wall
@@ -3380,7 +3671,7 @@ function shareArtwork(level) {
   o.fillStyle = '#6b8f71';
   o.font = '700 40px Georgia, serif';
   o.textAlign = 'center';
-  o.fillText('Kawaii Color by Number', S / 2, h + 64);
+  o.fillText('Cozy Homes', S / 2, h + 64);
   out.toBlob(async (blob) => {
     if (!blob) return;
     const file = new File([blob], 'serene-canvas.png', { type: 'image/png' });
@@ -3443,7 +3734,7 @@ const PhotoImport = {
     pv.style.aspectRatio = `${lv.width} / ${lv.height}`;
     $('photoStats').textContent =
       `${lv.width}\u00D7${lv.height} \u2014 ${lv.palette.length} colors, ` +
-      `${lv.palette.reduce((a, b) => a + b.count, 0).toLocaleString()} cells`;
+      tr('{n} cells', { n: lv.palette.reduce((a, b) => a + b.count, 0).toLocaleString() });
   },
 
   quantize(img, maxDim, k) {
@@ -3632,7 +3923,7 @@ const PhotoImport = {
     if (!lv) return;
     const n = userLevelCount() + 1;
     lv.id = 'user_' + Date.now().toString(36);
-    lv.name = 'My Photo ' + n;
+    lv.name = tr('My Photo {n}', { n });
     const ul = loadJSON('sp_user_levels', []);
     ul.push(lv);
     try {
@@ -3712,7 +4003,7 @@ function playThumbAnim(card, lv, done) {
 // ---------------------------------------------------------------- UI wiring
 function toast(msg, ms = 2200) {
   const t = $('toast');
-  t.textContent = msg;
+  t.textContent = tr(msg);
   t.classList.add('show');
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove('show'), ms);
@@ -3772,7 +4063,13 @@ if ($('rewardOk')) {
 
 function openStore() { updateShopUI(); $('storeSheet').classList.add('open'); }
 
-$('btnBack').addEventListener('click', () => { saveNow(); showScreen('gallery'); });
+function leavePainting() {
+  saveNow();                       // before the ad, never after
+  const id = G.level && G.level.id;
+  if (Ads.interstitialDue('exit', id)) Ads.showInterstitial('exit', () => showScreen('gallery'), id);
+  else showScreen('gallery');
+}
+$('btnBack').addEventListener('click', leavePainting);
 $('btnSettings').addEventListener('click', () => {
   syncSettingToggles();
   $('settingsSheet').classList.add('open');
@@ -3875,10 +4172,17 @@ function closeSheet(w) { w.classList.remove('open'); }
     }
     const active = document.querySelector('.screen.active');
     if (active && active.id !== 'gallery') {
-      if (active.id === 'game') saveNow();      // never lose a painting to a back press
-      _navFromPop = true;
-      showScreen('gallery');
-      _navFromPop = false;
+      const home = () => {
+        _navFromPop = true;
+        showScreen('gallery');
+        _navFromPop = false;
+      };
+      if (active.id === 'game') {
+        saveNow();                              // never lose a painting to a back press
+        const gid = G.level && G.level.id;
+        if (Ads.interstitialDue('exit', gid)) { Ads.showInterstitial('exit', home, gid); return; }
+      }
+      home();
     }
   });
 })();
@@ -3980,19 +4284,46 @@ for (const [id, key] of [['setSound', 'sound'], ['setHaptics', 'haptics'],
     needRender = true;   // bigNumbers changes the canvas number font
   });
 }
+// ---- language picker (the app follows the phone by default) ----------------
+(function initLangPicker() {
+  const sel = $('setLang');
+  if (!sel) return;
+  let saved = 'auto';
+  try { saved = localStorage.getItem('sp_lang') || 'auto'; } catch { /* storage blocked */ }
+  const opts = [['auto', 'Automatic'], ...Object.entries(window.LANG_NAMES)];
+  for (const [v, label] of opts) {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = v === 'auto' ? tr(label) : label;   // language names stay in their own language
+    sel.appendChild(o);
+  }
+  sel.value = saved;
+  sel.addEventListener('change', () => {
+    try {
+      if (sel.value === 'auto') localStorage.removeItem('sp_lang'); else localStorage.setItem('sp_lang', sel.value);
+    } catch { /* storage blocked */ }
+    location.reload();
+  });
+})();
 $('setReset').addEventListener('click', () => {
-  if (!G.level || !confirm('Reset this picture? All progress on it will be lost.')) return;
+  if (!G.level || !confirm(tr('Reset this picture? All progress on it will be lost.'))) return;
   localStorage.removeItem('sp_prog_' + G.level.id);
   $('settingsSheet').classList.remove('open');
-  openLevel(G.level);
+  openLevel(G.level, { noAd: true });
 });
 
 $('btnHome').addEventListener('click', () => {
   $('winOverlay').classList.remove('open');
   G.confetti.length = 0;
+  let celebrating = !!_pendingSetAward;
   if (_pendingSetAward) { showSetAward(_pendingSetAward); _pendingSetAward = null; }
-  else Review.maybeAsk();
-  showScreen('gallery');
+  else if (Review.maybeAsk()) celebrating = true;
+  // No ad on top of a trophy or a rating prompt — those are the two moments
+  // that earn reviews, and an interstitial over them trades a rating for a
+  // fraction of a cent.
+  const wid = G.level && G.level.id;
+  if (!celebrating && Ads.interstitialDue('exit', wid)) {
+    Ads.showInterstitial('exit', () => showScreen('gallery'), wid);
+  } else showScreen('gallery');
 });
 $('btnNext').addEventListener('click', () => {
   $('winOverlay').classList.remove('open');
@@ -4000,7 +4331,12 @@ $('btnNext').addEventListener('click', () => {
   if (_pendingSetAward) { showSetAward(_pendingSetAward); _pendingSetAward = null; }
   else Review.maybeAsk();
   const next = LEVELS.find((l) => !levelProgressSummary(l).done);
-  if (next) openLevel(next);
+  if (next) {
+    // End of a level IS the natural break Google names, so this placement
+    // is the safe one. It still goes through the same caps.
+    if (Ads.interstitialDue('next')) Ads.showInterstitial('next', () => openLevel(next, { noAd: true }));
+    else openLevel(next);
+  }
   else { toast('Every painting finished — beautifully done. New collections soon.'); showScreen('gallery'); }
 });
 $('btnShare').addEventListener('click', async () => {
@@ -4012,11 +4348,11 @@ $('btnShare').addEventListener('click', async () => {
   o.fillStyle = '#6b8f71';
   o.font = `700 ${CP * 1.6}px Georgia, serif`;
   o.textAlign = 'center';
-  o.fillText('Kawaii Color by Number', out.width / 2, out.height - CP);
+  o.fillText('Cozy Homes', out.width / 2, out.height - CP);
   out.toBlob(async (blob) => {
     const file = new File([blob], 'serene-canvas.png', { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: 'Kawaii Color by Number' }); } catch {}
+      try { await navigator.share({ files: [file], title: 'Cozy Home' }); } catch {}
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -4057,9 +4393,9 @@ function showSetAward(cat) {
   const meta = CATS[cat];
   if (!meta) return;
   $('rewardIcon').textContent = '\uD83C\uDFC6';
-  $('rewardTitle').textContent = `${meta.label} Collection`;
+  $('rewardTitle').textContent = tr('{name} Collection', { name: meta.label });
   $('rewardSub').textContent = 'Every painting on this shelf, finished';
-  $('rewardTotal').textContent = `\u2728 Set complete \u2014 ${meta.icon} badge earned`;
+  $('rewardTotal').textContent = tr('✨ Set complete — {icon} badge earned', { icon: meta.icon });
   $('rewardSheet').classList.add('open');
 }
 
@@ -4078,15 +4414,20 @@ const Review = {
       this._plugin = (reg && (reg.InAppReview || reg.RateApp)) || null;
     } catch { this._plugin = null; }
   },
+  // Returns TRUE when a rating prompt was actually raised, so callers can
+  // avoid stacking anything on top of it. Previously returned nothing, and
+  // an exit interstitial checked a property that never existed — the guard
+  // read as always-safe and would have put an ad over the rating prompt.
   maybeAsk() {
-    if (!this._plugin) return;
+    if (!this._plugin) return false;
     const asked = profile.reviewAsks || 0;
     const due = this.LADDER[asked];
-    if (due === undefined || profile.imagesCompleted < due) return;
+    if (due === undefined || profile.imagesCompleted < due) return false;
     profile.reviewAsks = asked + 1;
     saveNow();
     Analytics.track('review_asked', { at: profile.imagesCompleted });
     try { this._plugin.requestReview(); } catch { /* silently skip */ }
+    return true;
   },
 };
 
@@ -4118,6 +4459,7 @@ const RemoteCatalog = {
         if (typeof lv.cells !== 'string' ||
             decodeCells(lv.cells).length !== lv.width * lv.height) continue;
         if (lv.art && cat.artBase) { lv.art = cat.artBase + lv.id + '.jpg'; lv.remote = 1; }
+        localizeLevel(lv);
         LEVELS.push(lv);
         this.applied.add(lv.id);
         added++;
@@ -4128,7 +4470,7 @@ const RemoteCatalog = {
       if (live) {
         const active = document.querySelector('.screen.active');
         if (active && active.id === 'gallery') buildGallery();
-        toast(`\uD83C\uDFA8 ${added} new painting${added === 1 ? '' : 's'} arrived`);
+        toast(added === 1 ? tr('🎨 1 new painting arrived') : tr('🎨 {n} new paintings arrived', { n: added }));
       }
       Analytics.track('catalog_merged', { n: added, live: !!live });
     }
@@ -4177,6 +4519,11 @@ setTimeout(() => {
 updateCoinUI();
 Ads.init();   // AdMob on native builds, placeholder bar on plain web
 Review.init();
+// Ask Play what this user owns, every launch. This is the restore path:
+// a reinstall wipes localStorage, so without it a paying customer comes
+// back to ads — the single most common cause of a one-star "I paid and
+// the ads came back" review.
+Billing.init();
 syncOwnedUI();
 applyIapVisibility();
 applyReminderVisibility();
@@ -4215,7 +4562,7 @@ $('btnZoomOut').addEventListener('click', () => { Sound.ac(); zoomBy(1 / 1.45); 
 
 // ---- backup & restore (Settings) — progress is precious, protect it
 $('setAbout').addEventListener('click', () => {
-  $('aboutVersion').textContent = 'Version ' + APP_VERSION;
+  $('aboutVersion').textContent = tr('Version {v}', { v: APP_VERSION });
   $('settingsSheet').classList.remove('open');
   $('aboutSheet').classList.add('open');
 });
@@ -4232,7 +4579,7 @@ $('setBackup').addEventListener('click', () => {
     // written under the old app name still restore after the rebrand.
     const file = new File([blob], 'kawaii-color-backup.json', { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: 'Kawaii Color by Number backup' }).catch(() => {});
+      navigator.share({ files: [file], title: 'Cozy Home backup' }).catch(() => {});
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -4296,12 +4643,12 @@ function feedbackDraft() {
 $('setFeedback').addEventListener('click', () => {
   Analytics.track('feedback_open', {});
   const url = 'mailto:' + SUPPORT_EMAIL +
-    '?subject=' + encodeURIComponent('Kawaii Color by Number feedback') +
+    '?subject=' + encodeURIComponent('Cozy Homes feedback') +
     '&body=' + encodeURIComponent(feedbackDraft());
   try {
     location.href = url;
   } catch {
-    toast('Email us at ' + SUPPORT_EMAIL);
+    toast(tr('Email us at {email}', { email: SUPPORT_EMAIL }));
   }
 });
 
@@ -4313,7 +4660,7 @@ $('restoreFile').addEventListener('change', async (e) => {
   try {
     const data = JSON.parse(await f.text());
     if (!data || data.v !== 1 || typeof data.profile !== 'string') throw new Error('bad format');
-    if (!confirm('Restore this backup? It replaces the progress on this device.')) return;
+    if (!confirm(tr('Restore this backup? It replaces the progress on this device.'))) return;
     JSON.parse(data.profile);                             // must be valid JSON
     localStorage.setItem('sp_profile', data.profile);
     for (const [k, v] of Object.entries(data.prog || {})) {
