@@ -1,0 +1,245 @@
+/* Home grid prototype (docs/HOME_GRID_DESIGN.md). Standalone: not loaded by the app.
+   Tokens follow docs/BUILD18_UI_PLAN.md section 3 and docs/upsell_screens/screens.css.
+   Every class is prefixed hg- so the rules can be lifted into index.html as they are. */
+@import url('https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700;800&display=swap');
+:root{
+  --hg-bg:#fff; --hg-surface:#F5F6F3; --hg-line:#E8EAE5; --hg-ink:#24261F; --hg-ink-soft:#6B6D66;
+  --hg-accent:#587D60; --hg-accent-soft:#E9F1EA; --hg-warm:#C1663F; --hg-gold:#C9A86A;
+  --hg-paper:#FBFBF9;
+  --hg-e1:0 1px 2px rgba(20,22,18,.06),0 2px 8px rgba(20,22,18,.05);
+  --hg-e2:0 8px 24px rgba(20,22,18,.10);
+  --hg-pad:16px; --hg-gap:10px; --hg-r:16px; --hg-cap:0px;
+  --hg-safe-b:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body.hg-body{font-family:Figtree,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-weight:500;font-size:16px;
+  line-height:1.35;color:var(--hg-ink);background:#ECEEE9;-webkit-font-smoothing:antialiased;overflow:hidden}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+svg.hg-i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+#hgShell{position:relative;width:100%;max-width:460px;height:100%;margin:0 auto;background:var(--hg-bg);
+  display:flex;flex-direction:column;overflow:hidden}
+
+/* fake Android status bar: mockups only */
+.hg-status{height:36px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font:600 13px Figtree,system-ui}
+.hg-status .r{display:flex;gap:6px;align-items:center}
+.hg-status .r i{display:block;background:currentColor;border-radius:2px}
+
+/* ---------- top bar ---------- */
+.hg-top{flex:none;display:flex;align-items:center;gap:8px;padding:8px var(--hg-pad) 10px;background:var(--hg-bg);position:relative;z-index:3}
+.hg-search{flex:1 1 auto;min-width:40px;height:40px;display:flex;align-items:center;gap:8px;padding:0 14px 0 12px;border-radius:999px;
+  background:var(--hg-surface);color:var(--hg-ink-soft);font:600 15px Figtree,system-ui;text-align:left;white-space:nowrap;overflow:hidden}
+.hg-search svg.hg-i{width:19px;height:19px;color:var(--hg-ink)}
+.hg-ibtn{flex:none;width:40px;height:40px;border-radius:50%;background:var(--hg-surface);display:grid;place-items:center;color:var(--hg-ink)}
+.hg-coins{flex:none;height:40px;display:flex;align-items:center;gap:6px;padding:0 13px 0 10px;border-radius:999px;background:#fff;
+  border:1px solid var(--hg-line);font:700 15px Figtree,system-ui;font-variant-numeric:tabular-nums}
+.hg-coin{width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ecd9a8,#C9A86A 60%,#a98646);flex:none}
+
+/* The "Ads crossed out" button. Three looks, one behaviour (opens the remove-ads sheet). */
+.hg-noads{flex:none;position:relative;display:grid;place-items:center;color:var(--hg-ink)}
+.hg-noads[hidden]{display:none}
+/* A. pill with the word */
+.hg-noads.a{height:40px;padding:0 13px;border-radius:999px;background:#fff;border:1px solid var(--hg-line);
+  font:800 13px Figtree,system-ui;letter-spacing:.1em;text-indent:.1em}
+.hg-noads.a::after{content:"";position:absolute;left:7px;right:7px;top:50%;height:1.75px;margin-top:-1px;border-radius:2px;
+  background:var(--hg-warm);transform:rotate(-22deg)}
+/* B. round icon */
+.hg-noads.b{width:40px;height:40px;border-radius:50%;background:#fff;border:1px solid var(--hg-line)}
+.hg-noads.b svg{width:26px;height:26px}
+/* C. square "AD" badge */
+.hg-noads.c{height:40px;padding:0 4px}
+.hg-noads.c span{display:block;position:relative;padding:4px 7px 3px;border-radius:7px;border:2px solid var(--hg-ink);
+  font:800 12px/1 Figtree,system-ui;letter-spacing:.06em}
+.hg-noads.c span::after{content:"";position:absolute;left:-5px;right:-5px;top:50%;height:1.75px;margin-top:-1px;border-radius:2px;
+  background:var(--hg-warm);box-shadow:0 0 0 1px #fff;transform:rotate(-24deg)}
+.hg-noads:active{transform:scale(.96)}
+
+/* ---------- the one scroller ---------- */
+#hgScroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;position:relative;
+  -webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;scrollbar-width:none;padding-bottom:calc(var(--hg-safe-b) + 28px)}
+#hgScroll::-webkit-scrollbar{display:none}
+
+/* hero carousel: native horizontal snap, one slide per page */
+.hg-hero{margin:2px var(--hg-pad) 0;border-radius:24px;overflow:hidden;position:relative;background:var(--hg-surface);
+  aspect-ratio:343/196}
+.hg-hero-track{display:flex;height:100%;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior-x:contain}
+.hg-hero-track::-webkit-scrollbar{display:none}
+.hg-slide{flex:0 0 100%;height:100%;position:relative;scroll-snap-align:start;scroll-snap-stop:always;text-align:left;color:#fff;display:block;overflow:hidden}
+.hg-slide .art{position:absolute;inset:0;display:flex;gap:2px;background:#fff}
+.hg-slide .art img{flex:1 1 0;min-width:0;height:100%;object-fit:cover;display:block}
+.hg-slide::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(20,22,18,0) 34%,rgba(20,22,18,.74) 100%)}
+.hg-slide .cap{position:absolute;left:18px;right:18px;bottom:16px;z-index:1;display:flex;align-items:flex-end;gap:12px}
+.hg-slide .tx{flex:1;min-width:0}
+.hg-over{font:800 11.5px Figtree,system-ui;letter-spacing:.09em;text-transform:uppercase;opacity:.92}
+.hg-slide h2{font:800 24px/1.12 Figtree,system-ui;letter-spacing:-.012em;margin-top:3px;text-wrap:balance}
+.hg-slide .sub{font:600 13.5px Figtree,system-ui;opacity:.9;margin-top:3px}
+.hg-go{flex:none;height:38px;padding:0 18px;border-radius:999px;background:#fff;color:var(--hg-ink);font:700 14.5px Figtree,system-ui;display:grid;place-items:center}
+.hg-dots{position:absolute;right:16px;top:14px;display:flex;gap:5px;z-index:1}
+.hg-dots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.55)}
+.hg-dots i.on{background:#fff;width:16px;border-radius:3px}
+
+/* daily gift: one quiet row */
+.hg-gift{margin:12px var(--hg-pad) 0;height:54px;border-radius:18px;background:var(--hg-surface);display:flex;align-items:center;gap:11px;padding:0 9px 0 12px}
+.hg-gift .ic{width:34px;height:34px;border-radius:50%;background:#fff;display:grid;place-items:center;color:var(--hg-accent);flex:none}
+.hg-gift .ic svg.hg-i{width:19px;height:19px}
+.hg-gift b{font:700 15px Figtree,system-ui;white-space:nowrap}
+.hg-gift .dots{flex:1;display:flex;gap:5px;justify-content:flex-end;min-width:0;overflow:hidden}
+.hg-gift .dots i{width:8px;height:8px;border-radius:50%;background:#DFE2DB;flex:none}
+.hg-gift .dots i.on{background:var(--hg-accent)}
+.hg-gift button{flex:none;height:36px;padding:0 13px;border-radius:999px;background:var(--hg-accent);color:#fff;font:700 14.5px Figtree,system-ui;display:flex;align-items:center;gap:6px}
+.hg-gift button:disabled{background:#fff;color:var(--hg-accent)}
+.hg-gift button .hg-coin{width:16px;height:16px;box-shadow:0 0 0 1.5px rgba(255,255,255,.55)}
+
+/* category circles */
+.hg-circles{display:flex;gap:12px;overflow-x:auto;padding:16px var(--hg-pad) 6px;scrollbar-width:none}
+.hg-circles::-webkit-scrollbar{display:none}
+.hg-circ{flex:none;width:66px;text-align:center}
+.hg-circ .c{width:62px;height:62px;border-radius:50%;margin:0 auto;overflow:hidden;background:var(--hg-surface);display:grid;place-items:center;color:var(--hg-ink-soft);
+  box-shadow:0 0 0 1px var(--hg-line)}
+.hg-circ img{width:100%;height:100%;object-fit:cover;display:block}
+.hg-circ span{display:block;margin-top:6px;font:600 12px/1.2 Figtree,system-ui;color:var(--hg-ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hg-circ.on .c{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--hg-ink)}
+.hg-circ.on span{color:var(--hg-ink);font-weight:700}
+
+/* sticky category chips */
+.hg-chips{position:sticky;top:0;z-index:2;background:var(--hg-bg);display:flex;gap:8px;overflow-x:auto;padding:10px var(--hg-pad);scrollbar-width:none;
+  border-bottom:1px solid transparent}
+.hg-chips::-webkit-scrollbar{display:none}
+.hg-chips.stuck{border-bottom-color:var(--hg-line)}
+.hg-chip{flex:none;height:36px;padding:0 15px;border-radius:999px;background:var(--hg-surface);color:var(--hg-ink);font:700 14px Figtree,system-ui;white-space:nowrap;
+  display:flex;align-items:center;gap:6px}
+.hg-chip.on{background:var(--hg-ink);color:#fff}
+.hg-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--hg-warm)}
+.hg-sentinel{height:1px;margin-top:-1px}
+
+/* ---------- the grid: fixed geometry, pooled cards ---------- */
+.hg-grid{position:relative;margin:4px var(--hg-pad) 0;contain:layout style}
+.hg-card{position:absolute;left:0;top:0;border-radius:var(--hg-r);overflow:hidden;background:var(--hg-paper);
+  box-shadow:inset 0 0 0 1px var(--hg-line);contain:strict;display:block}
+.hg-card[hidden]{display:none}
+.hg-card canvas,.hg-card img{position:absolute;left:0;top:0;width:100%;height:auto;aspect-ratio:1/1;display:block}
+.hg-card canvas{object-fit:contain}
+.hg-card img{object-fit:cover;opacity:0;transition:opacity .18s linear}
+.hg-card img.on{opacity:1}
+.hg-card::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(20,22,18,.07);pointer-events:none}
+.hg-card:active{filter:brightness(.96)}
+.hg-tag{position:absolute;left:8px;top:8px;height:22px;padding:0 9px;border-radius:999px;font:800 11px/22px Figtree,system-ui;letter-spacing:.05em;text-transform:uppercase;
+  background:var(--hg-accent);color:#fff;z-index:1}
+.hg-tag.today{background:var(--hg-ink)}
+.hg-tag.event{background:#fff;color:var(--hg-warm);box-shadow:var(--hg-e1)}
+.hg-tag[hidden],.hg-watch[hidden],.hg-prog[hidden],.hg-done[hidden]{display:none}
+.hg-watch,.hg-prog{position:absolute;left:8px;bottom:calc(8px + var(--hg-cap));height:26px;border-radius:999px;background:rgba(255,255,255,.96);box-shadow:var(--hg-e1);
+  display:flex;align-items:center;gap:5px;font:700 12px Figtree,system-ui;z-index:1}
+.hg-watch{padding:0 10px 0 4px}
+.hg-watch i{width:18px;height:18px;border-radius:50%;background:var(--hg-accent);display:grid;place-items:center}
+.hg-watch i::after{content:"";border-left:6px solid #fff;border-top:4px solid transparent;border-bottom:4px solid transparent;margin-left:2px}
+.hg-prog{padding:0 9px 0 4px;font-variant-numeric:tabular-nums}
+.hg-prog svg{width:18px;height:18px;transform:rotate(-90deg)}
+.hg-prog circle{fill:none;stroke-width:3.2}
+.hg-prog .tr{stroke:#E1E4DD}
+.hg-prog .fi{stroke:var(--hg-accent);stroke-linecap:round}
+.hg-done{position:absolute;right:8px;bottom:calc(8px + var(--hg-cap));width:24px;height:24px;border-radius:50%;background:var(--hg-accent);color:#fff;display:grid;place-items:center;
+  box-shadow:0 0 0 2px #fff;z-index:1}
+.hg-done svg.hg-i{width:14px;height:14px;stroke-width:3}
+.hg-card.create{background:var(--hg-surface);box-shadow:inset 0 0 0 1.5px var(--hg-line);color:var(--hg-ink);display:grid;place-items:center;align-content:center;gap:8px;font:700 14px Figtree,system-ui}
+.hg-card.create svg.hg-i{width:30px;height:30px;color:var(--hg-accent)}
+.hg-end{padding:26px var(--hg-pad) 6px;text-align:center;font:600 13px Figtree,system-ui;color:var(--hg-ink-soft)}
+
+/* ---------- v2 (docs/HOME_GRID_DESIGN_V2.md): colour thumbnails, layouts a / b / c ---------- */
+.hg-bodywrap{flex:1 1 auto;min-height:0;position:relative;display:flex;flex-direction:column}
+.hg-art .hg-card{background:var(--hg-surface);box-shadow:none}
+.hg-art .hg-card::after{box-shadow:inset 0 0 0 1px rgba(20,22,18,.10)}
+/* b: name + status under the picture (the card is 190 x 242 at 412 wide) */
+.hg-cap{display:none}
+.hg-l-b .hg-cap{display:block;position:absolute;left:0;right:0;bottom:0;height:var(--hg-cap);padding:8px 11px 0;text-align:left;background:#fff}
+.hg-cap b{display:block;font:700 14px/1.25 Figtree,system-ui;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hg-cap span{display:block;font:600 12px/1.3 Figtree,system-ui;color:var(--hg-ink-soft);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hg-card[data-state="progress"] .hg-cap span{color:var(--hg-accent);font-weight:700}
+/* c: compact lobby. Same four parts as v1, 125 px shorter at 412 wide. */
+.hg-compact .hg-top{padding:6px var(--hg-pad) 8px}
+.hg-compact .hg-hero{aspect-ratio:388/168;border-radius:22px;margin-top:0}
+.hg-compact .hg-slide .cap{left:16px;right:16px;bottom:13px}
+.hg-compact .hg-slide h2{font-size:22px}
+.hg-compact .hg-gift{margin-top:10px;height:46px;border-radius:16px}
+.hg-compact .hg-gift .ic{width:30px;height:30px}
+.hg-compact .hg-gift button{height:32px}
+.hg-compact .hg-circles{padding:12px var(--hg-pad) 4px;gap:10px}
+.hg-compact .hg-circ{width:60px}
+.hg-compact .hg-circ .c{width:56px;height:56px}
+.hg-compact .hg-circ span{margin-top:5px}
+.hg-compact .hg-grid{margin-top:8px}
+.hg-chips.float{position:absolute;left:0;right:0;top:0;z-index:4;border-bottom-color:var(--hg-line);
+  transform:translateY(-101%);opacity:0;pointer-events:none;transition:transform .16s ease-out,opacity .16s linear}
+.hg-chips.float.stuck{transform:none;opacity:1;pointer-events:auto}
+/* c: collection banner, one fixed-height row between grid rows */
+.hg-break{position:absolute;left:0;top:0;width:100%;height:92px;border-radius:var(--hg-r);background:var(--hg-surface);
+  display:flex;align-items:center;gap:14px;padding:0 12px 0 14px;text-align:left;contain:strict}
+.hg-break .fan{flex:none;position:relative;width:112px;height:68px}
+.hg-break .fan img{position:absolute;top:2px;width:64px;height:64px;border-radius:12px;object-fit:cover;box-shadow:0 0 0 2px var(--hg-surface)}
+.hg-break .fan img:nth-child(1){left:0;z-index:3}
+.hg-break .fan img:nth-child(2){left:24px;z-index:2}
+.hg-break .fan img:nth-child(3){left:48px;z-index:1}
+.hg-break .tx{flex:1;min-width:0;display:block}
+.hg-break .hg-over{display:block;color:var(--hg-ink-soft);font-size:10.5px}
+.hg-break b{display:block;font:800 17px/1.2 Figtree,system-ui;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.hg-break .sub{display:block;font:600 12.5px/1.3 Figtree,system-ui;color:var(--hg-ink-soft);margin-top:1px}
+.hg-break .go{flex:none;width:34px;height:34px;border-radius:50%;background:#fff;display:grid;place-items:center;transform:scaleX(-1)}
+.hg-break .go svg.hg-i{width:18px;height:18px}
+.hg-break:active{filter:brightness(.97)}
+/* bottom ad banner placeholder (mockups only): a free player has it from painting 3 */
+.hg-adbanner{flex:none;height:54px;background:#F1F2EE;border-top:1px solid var(--hg-line);display:grid;place-items:center;
+  font:700 11px Figtree,system-ui;letter-spacing:.08em;text-transform:uppercase;color:#A3A69C}
+
+/* ---------- remove-ads sheet (same sheet as docs/UPSELL_DESIGN.md, trigger "chip") ---------- */
+.hg-scrim{position:absolute;inset:0;background:rgba(20,22,18,.42);z-index:8;opacity:0;pointer-events:none;transition:opacity .22s}
+.hg-scrim.on{opacity:1;pointer-events:auto}
+.hg-sheet{position:absolute;left:0;right:0;bottom:0;z-index:9;background:#fff;border-radius:28px 28px 0 0;padding:10px 20px calc(18px + var(--hg-safe-b));
+  box-shadow:var(--hg-e2);transform:translateY(105%);transition:transform .28s cubic-bezier(.2,.8,.2,1)}
+.hg-sheet.on{transform:none}
+.hg-grab{width:36px;height:4px;border-radius:2px;background:var(--hg-line);margin:0 auto 12px}
+.hg-trio{height:148px;border-radius:20px;overflow:hidden;display:grid;gap:3px;grid-template-columns:1.55fr 1fr;grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+.hg-trio img{width:100%;height:100%;min-height:0;object-fit:cover;display:block}
+.hg-trio img:first-child{grid-row:1 / 3}
+.hg-sheet h2{font:800 23px/1.18 Figtree,system-ui;letter-spacing:-.015em;text-align:center;margin-top:16px}
+.hg-sheet p.sub{color:var(--hg-ink-soft);text-align:center;margin-top:6px;font:500 15px/1.4 Figtree,system-ui}
+.hg-ben{margin:14px 0 16px;border:1px solid var(--hg-line);border-radius:18px;padding:2px 14px}
+.hg-ben .b{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--hg-line)}
+.hg-ben .b:last-child{border:0}
+.hg-ben .ic{width:36px;height:36px;border-radius:50%;background:var(--hg-accent-soft);color:var(--hg-accent);display:grid;place-items:center;flex:none}
+.hg-ben .ic svg.hg-i{width:20px;height:20px}
+.hg-ben b{display:block;font:700 15.5px/1.2 Figtree,system-ui}
+.hg-ben span{display:block;font:600 13px/1.3 Figtree,system-ui;color:var(--hg-ink-soft);margin-top:1px}
+.hg-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:54px;border-radius:16px;font:700 16px Figtree,system-ui}
+.hg-btn.pri{background:var(--hg-accent);color:#fff}
+.hg-btn.pri .pr{opacity:.55;font-weight:500;margin:0 2px}
+.hg-btn.ter{height:44px;color:var(--hg-ink-soft);font-size:15px}
+.hg-legal{font:600 12px/1.35 Figtree,system-ui;color:var(--hg-ink-soft);text-align:center;margin-top:8px}
+.hg-legal a{color:var(--hg-ink-soft);text-decoration:underline;text-underline-offset:2px}
+
+/* ---------- prototype-only chrome ---------- */
+.hg-toast{position:absolute;left:50%;bottom:calc(28px + var(--hg-safe-b));transform:translate(-50%,20px);background:var(--hg-ink);color:#fff;border-radius:14px;
+  padding:10px 16px;font:600 14px Figtree,system-ui;z-index:12;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:86%;text-align:center}
+.hg-toast.on{opacity:1;transform:translate(-50%,0)}
+.hg-paint{position:absolute;inset:0;z-index:7;background:#fff;display:none;flex-direction:column}
+.hg-paint.on{display:flex}
+.hg-paint .bar{display:flex;align-items:center;gap:10px;padding:10px var(--hg-pad)}
+.hg-paint .bar b{font:800 18px Figtree,system-ui;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hg-paint .stage{flex:1;display:grid;place-items:center;padding:0 var(--hg-pad)}
+.hg-paint canvas{width:100%;max-width:360px;aspect-ratio:1;border-radius:20px;box-shadow:inset 0 0 0 1px var(--hg-line);background:var(--hg-paper);object-fit:contain}
+.hg-paint .acts{padding:16px var(--hg-pad) calc(24px + var(--hg-safe-b));display:grid;gap:8px}
+.hg-paint .note{font:600 12.5px Figtree,system-ui;color:var(--hg-ink-soft);text-align:center}
+.hg-btn.sec{background:var(--hg-surface);color:var(--hg-ink);height:48px;font-size:15px}
+.hg-demo{position:absolute;right:10px;bottom:calc(10px + var(--hg-safe-b));z-index:6;display:flex;flex-direction:column;align-items:flex-end;gap:6px;font:600 12px Figtree,system-ui}
+.hg-demo>button{height:32px;padding:0 12px;border-radius:999px;background:var(--hg-ink);color:#fff;font:700 12px Figtree,system-ui;box-shadow:var(--hg-e2)}
+.hg-demo .panel{display:none;background:#fff;border-radius:14px;box-shadow:var(--hg-e2);padding:10px;width:216px}
+.hg-demo.open .panel{display:block}
+.hg-demo .panel p{font:800 10.5px Figtree,system-ui;letter-spacing:.08em;text-transform:uppercase;color:var(--hg-ink-soft);margin:6px 2px 5px}
+.hg-demo .panel p:first-child{margin-top:0}
+.hg-demo .seg{display:flex;gap:4px}
+.hg-demo .seg button{flex:1;height:30px;border-radius:9px;background:var(--hg-surface);font:700 12px Figtree,system-ui}
+.hg-demo .seg button.on{background:var(--hg-ink);color:#fff}
+.hg-demo .fps{margin:8px 2px 0;font:600 12px Figtree,system-ui;color:var(--hg-ink-soft);font-variant-numeric:tabular-nums}
+
+@media (max-width:359px){ .hg-search span{display:none} .hg-search{flex:none;width:40px;padding:0;justify-content:center} .hg-top{justify-content:space-between} }
+@media (prefers-reduced-motion:reduce){ .hg-sheet,.hg-scrim,.hg-card img,.hg-toast,.hg-chips.float{transition:none} }

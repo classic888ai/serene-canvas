@@ -5,21 +5,114 @@
 'use strict';
 
 // ---------------------------------------------------------------- constants
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 let restoring = false;   // suppress pagehide saves while restoring a backup
 const CP = 24;                 // art pixels per cell
 const COIN_REWARD = 5;         // coins per completed picture
 const UNLOCKS = { bomb: 3, brush: 5 };   // imagesCompleted gates
+// First-session on-ramp: until a player has finished this many paintings they
+// are steered into the tiny 'starter' paintings and given a short daily.
+// (Ads are a separate rule: MONETIZATION.interstitial.firstAdAtPainting.)
+const NEW_PLAYER_UNTIL = 2;
+
+// ---------------------------------------------------------------- monetization knobs
+// EVERY monetization number lives here, so a later remote config.json
+// (docs/LIVEOPS_TOP_PLAN.md 3.1) can override them without touching logic.
+// Overrides go through applyMonetizationKnobs(), which maps knob names onto
+// these fields and CLAMPS each value to a safe range.
+// Owner's rules: players see ads unless they finish the painting; ads on
+// entering AND exiting a painting (and Next); no cooldown between ads; a
+// video unlocks a painting for the visit; a FINISHED painting is unlocked
+// for good; anyone who dislikes ads can pay to remove them.
+const MONETIZATION = {
+  interstitial: {
+    enabled: true,
+    onOpen: true,           // entering a painting
+    onExit: true,           // leaving a painting
+    onNext: true,           // "Next painting" on the win panel
+    firstAdAtPainting: 3,   // owner: paintings 1 and 2 are ad-free; the first possible
+                            // interstitial is ENTERING the 3rd distinct painting (clamped 1-10)
+    bounceSeconds: 20,      // enter + exit of the SAME painting within this many seconds = one ad
+  },
+  // One-time welcome offer (second Play product, same entitlement).
+  // DISABLED pending owner approval: the code stays, it simply never shows.
+  offer: {
+    enabled: false,
+    afterPaintings: 3,      // eligible once this many paintings are finished...
+    fromSession: 3,         // ...and from this app launch on
+    windowHours: 72,        // it may appear for this long after first becoming eligible
+  },
+  // "Go ad-free" sheet (docs/UPSELL_DESIGN.md). Automatic triggers only ever
+  // fire in the gallery; Upsell.open() (the player's own tap) ignores the caps.
+  upsell: {
+    enabled: true,
+    minPaintings: 3,        // never before the player has ENTERED this many paintings
+                            // (also never below interstitial.firstAdAtPainting)
+    afterAds: 3,            // T1: shown ads this visit
+    afterAdsReturning: 2,   // T1 for players with >= returningAds lifetime ads
+    returningAds: 6,
+    lockedTap: 2,           // T2: nth locked tap of the visit
+    finishMinDays: 1,       // T3: days since install
+    gapHours: 24,
+    backoffAfter: 3, backoffDays: 7,
+    longBackoffAfter: 6, longBackoffDays: 30,
+    variant: 'A',           // 'A' | 'B' | 'split' (by install id)
+  },
+};
+const MONETIZATION_KNOBS = {   // knob name -> [section, field, kind, min, max]
+  'ads.inter.enabled':              ['interstitial', 'enabled', 'bool'],
+  'ads.inter.on_open':              ['interstitial', 'onOpen', 'bool'],
+  'ads.inter.on_exit':              ['interstitial', 'onExit', 'bool'],
+  'ads.inter.on_next':              ['interstitial', 'onNext', 'bool'],
+  'ads.inter.first_ad_at_painting': ['interstitial', 'firstAdAtPainting', 'num', 1, 10],
+  'offers.welcome.enabled':         ['offer', 'enabled', 'bool'],
+  'offers.welcome.after_paintings': ['offer', 'afterPaintings', 'num', 1, 20],
+  'offers.welcome.from_session':    ['offer', 'fromSession', 'num', 1, 20],
+  'offers.welcome.window_h':        ['offer', 'windowHours', 'num', 24, 168],
+  'upsell.enabled':                 ['upsell', 'enabled', 'bool'],
+  'upsell.min_paintings':           ['upsell', 'minPaintings', 'num', 3, 20],
+  'upsell.after_ads':               ['upsell', 'afterAds', 'num', 2, 8],
+  'upsell.after_ads_returning':     ['upsell', 'afterAdsReturning', 'num', 2, 8],
+  'upsell.locked_tap':              ['upsell', 'lockedTap', 'num', 2, 5],
+  'upsell.finish_min_days':         ['upsell', 'finishMinDays', 'num', 0, 14],
+  'upsell.gap_h':                   ['upsell', 'gapHours', 'num', 24, 336],
+  'upsell.backoff_days':            ['upsell', 'backoffDays', 'num', 7, 60],
+  'upsell.variant':                 ['upsell', 'variant', 'enum', ['A', 'B', 'split']],
+};
+function applyMonetizationKnobs(knobs) {
+  if (!knobs || typeof knobs !== 'object') return;
+  for (const name in MONETIZATION_KNOBS) {
+    if (!(name in knobs)) continue;
+    const [sec, field, kind, lo, hi] = MONETIZATION_KNOBS[name];
+    const v = knobs[name];
+    if (kind === 'bool') { if (typeof v === 'boolean') MONETIZATION[sec][field] = v; }
+    else if (kind === 'enum') { if (lo.includes(v)) MONETIZATION[sec][field] = v; }   // lo = allowed list
+    else if (typeof v === 'number' && isFinite(v)) {
+      MONETIZATION[sec][field] = Math.min(hi, Math.max(lo, v));
+    }
+  }
+}
+// cached remote config (written by the future RemoteConfig loader), applied
+// synchronously at boot; absent today, so this is a no-op
+try { applyMonetizationKnobs((JSON.parse(localStorage.getItem('sp_config') || 'null') || {}).knobs); }
+catch { /* no config: baked defaults */ }
+// After the starters, a new player is led through one small 'bridge_*' painting
+// (~1,800 cells, 5-8 min, in the homes shelf) before the big catalog, until
+// they have finished this many paintings. Bridges are free for those players.
+const BRIDGE_UNTIL = 5;
+const isBridge = (l) => l.id.startsWith('bridge_');
 const STARTING_PROFILE = {
   coins: 30,
   imagesCompleted: 0,
   ftueDone: false,
-  removeAds: false,   // $4.99 IAP: no banner + whole catalog forever
+  removeAds: false,   // one-time IAP (either product): no banner + whole catalog forever
   boosters: { bucket: 3, bomb: 1, brush: 1, hint: 3 },
   opens: 0,               // app launches — gates the one-time reminder ask
   askedReminders: false,
   seenUnlockExplainer: false,   // explain the ad trade once, then get out of the way
-  settings: { sparkle: true, sound: true, haptics: true, fillSound: 'bowl', bigNumbers: false,
+  // "Go ad-free" sheet pacing + attribution (Upsell, docs/UPSELL_DESIGN.md)
+  upsell: { shownAt: 0, shows: 0, dismissStreak: 0, totalAds: 0, last: null, pending: null },
+  settings: { sparkle: true, sound: true, haptics: true, fillSound: 'soft', bigNumbers: false,
               revealStyle: 'painting',   // 'painting' = true art | 'shimmer' = glitter pixels
               reminders: false, reminderTime: 'morning' },
 };
@@ -33,6 +126,27 @@ const el = (tag, className, text) => {
   return e;
 };
 
+// ---- icons: Phosphor (MIT), one inline <symbol> sprite in index.html -------
+// icon('check') -> Bold weight, icon('lock-simple-fill') -> Fill weight.
+// Colour comes from currentColor, size from the .ic CSS (1em by default).
+const ICON_NS = 'http://www.w3.org/2000/svg';
+function icon(name, cls) {
+  const s = document.createElementNS(ICON_NS, 'svg');
+  s.setAttribute('class', 'ic' + (cls ? ' ' + cls : ''));
+  s.setAttribute('aria-hidden', 'true');
+  const u = document.createElementNS(ICON_NS, 'use');
+  u.setAttribute('href', '#i-' + name);
+  s.appendChild(u);
+  return s;
+}
+// the coin PNG the toolbar already uses, sized to sit in a line of text
+function coinImg() {
+  const i = document.createElement('img');
+  i.className = 'coin'; i.src = 'icons/tools/coin.png'; i.alt = '';
+  i.width = 16; i.height = 16;
+  return i;
+}
+
 // ---------------------------------------------------------------- shims
 // Placeholder integration seams: swap internals for real SDKs at store time
 // (Sentry / Firebase / PostHog) without touching call sites.
@@ -41,19 +155,39 @@ const el = (tag, className, text) => {
 // so this ships dark and lights up the moment the owner pastes the key from
 // posthog.com project settings. Distinct id is a random install id — no
 // personal data, resettable by clearing app storage.
-const POSTHOG_KEY = '';                       // e.g. 'phc_XXXX' — off until set
+const POSTHOG_KEY = 'phc_trHgp5XnTJ4taEJSA3LvwDEUcuwgeTdJUNj5N4nY29Pn';   // public project key (Cozy Home project), safe to ship
 const POSTHOG_HOST = 'https://us.i.posthog.com';
 const Analytics = {
   _installId: null,
   track(event, props = {}) {
     try {
       const q = loadJSON('sp_events', []);
-      q.push({ e: event, p: props, t: Date.now() });
+      q.push({ e: event, p: props, c: this.context(), t: Date.now() });
       localStorage.setItem('sp_events', JSON.stringify(q.slice(-200)));
     } catch { /* analytics must never break the game */ }
   },
+  // Funnel context stamped on every event AT THE TIME it happened (events are
+  // buffered and may be sent days later). No personal data: language,
+  // version, platform and the player's own progress counters only.
+  context() {
+    try {
+      const inst = profile.installedAt || Date.now();
+      return {
+        app_version: APP_VERSION, platform: IS_NATIVE ? 'android' : 'web',
+        lang: window.LANG || 'en',
+        images_completed: profile.imagesCompleted || 0,
+        opens: profile.opens || 0,
+        days_since_install: Math.floor((Date.now() - inst) / 86400000),
+        ads_removed: !!profile.removeAds,
+        reminders_on: !!(profile.settings && profile.settings.reminders),
+      };
+    } catch { return {}; }
+  },
   flush() {
-    if (!POSTHOG_KEY || !navigator.onLine) return;
+    // The web demo (GitHub Pages / dev preview) never sends: it would mix
+    // site visitors into the player funnel. Native app only.
+    Telemetry.beforeFlush();
+    if (!POSTHOG_KEY || !IS_NATIVE || !navigator.onLine) return;
     let q;
     try { q = loadJSON('sp_events', []); } catch { return; }
     const pending = q.filter((ev) => !ev.s);
@@ -67,7 +201,7 @@ const Analytics = {
     }
     const batch = pending.slice(0, 50).map((ev) => ({
       event: ev.e,
-      properties: { ...ev.p, distinct_id: this._installId },
+      properties: { ...ev.c, ...ev.p, distinct_id: this._installId },
       timestamp: new Date(ev.t).toISOString(),
     }));
     // keepalive lets the hide-flush finish after the app is backgrounded
@@ -87,7 +221,246 @@ const Analytics = {
   },
 };
 document.addEventListener('visibilitychange',
-  () => { if (document.hidden) Analytics.flush(); });
+  () => { if (document.hidden) { Telemetry.onHide(); Analytics.flush(); } });
+// ---------------------------------------------------------------- telemetry
+// Crash / error / performance signals, all riding the Analytics buffer so
+// the native-only send rule and the 200-event cap apply unchanged. Every
+// entry point is wrapped: telemetry must never throw into the game.
+// $exception events follow PostHog Error Tracking's schema ($exception_list
+// with a raw stacktrace). Only the app's own script basenames are kept.
+const Telemetry = {
+  sid: Math.random().toString(36).slice(2, 8),   // session id, memory only
+  seen: new Set(),            // fingerprints already sent this session
+  sent: 0,                    // $exception events sent this session
+  MAX_EXC: 20,
+  per: null,                  // counters for the current foreground period
+  lt: { n: 0, ms: 0, max: 0, rn: 0, rms: 0 },   // long tasks (r* = reported)
+  screenName: 'gallery', levelId: null,
+  jank: null, jankDone: new Set(), lastDraw: 0,
+  lvl: null,                  // in-flight level_load measurement
+  firstInputSent: false,
+
+  _resetPeriod() {
+    this.per = { t0: Date.now(), levels: 0, cells: 0, errors: 0, lt0: this.lt.n, ltms0: this.lt.ms };
+  },
+  _base(url) {
+    try { return String(url || '').split(/[?#]/)[0].split('/').pop() || '(inline)'; }
+    catch { return '(unknown)'; }
+  },
+  _scrub(s) {   // keep messages short, drop URLs/paths down to a file name
+    return String(s == null ? '' : s)
+      .replace(/(?:https?|file|capacitor|content):\/\/[^\s)'"]+/g, (m) => this._base(m))
+      .slice(0, 200);
+  },
+  _frames(stack) {
+    const out = [];
+    for (const line of String(stack || '').split('\n').slice(0, 60)) {
+      let m = line.match(/^\s*at (?:async )?(?:(.*?) \()?(.+?):(\d+):(\d+)\)?\s*$/)   // V8
+        || line.match(/^\s*(.*?)@(.+?):(\d+):(\d+)\s*$/);                            // Gecko/WebKit
+      if (!m) continue;
+      out.push({
+        filename: this._base(m[2]), function: (m[1] || '?').slice(0, 80),
+        lineno: +m[3], colno: +m[4], in_app: true,
+      });
+    }
+    return out.reverse();     // PostHog wants the top of the stack LAST
+  },
+  _hash(s) {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  },
+  // err: Error | {message} | any; opts: {handled, mechanism, file, line, col}
+  exception(err, opts = {}) {
+    try {
+      this.per && this.per.errors++;
+      const type = String((err && err.name) || opts.type || 'Error').slice(0, 60);
+      const value = this._scrub(err && err.message != null ? err.message : err);
+      let frames = this._frames(err && err.stack);
+      if (!frames.length && opts.file) {
+        frames = [{ filename: this._base(opts.file), function: '?',
+                    lineno: opts.line | 0, colno: opts.col | 0, in_app: true }];
+      }
+      const top = frames[frames.length - 1];
+      const fp = this._hash(type + '|' + value + '|' +
+        (top ? top.filename + ':' + top.function + ':' + top.lineno : ''));
+      if (this.seen.has(fp) || this.sent >= this.MAX_EXC) return;
+      this.seen.add(fp); this.sent++;
+      Analytics.track('$exception', {
+        $exception_list: [{
+          type, value,
+          mechanism: { handled: !!opts.handled, synthetic: !!opts.synthetic },
+          stacktrace: { type: 'raw', frames },
+        }],
+        $exception_type: type, $exception_message: value,
+        $exception_level: 'error',
+        $exception_fingerprint: fp,
+        $exception_handled: !!opts.handled,
+        mechanism: opts.mechanism || 'onerror',
+        screen: this.screenName, level_id: this.levelId, sid: this.sid,
+      });
+    } catch { /* never throw */ }
+  },
+
+  // ---- session lifecycle ------------------------------------------------
+  _flag() {
+    try {
+      localStorage.setItem('sp_session_open', JSON.stringify({
+        t: Date.now(), v: APP_VERSION, screen: this.screenName, level: this.levelId }));
+    } catch { /* ignore */ }
+  },
+  boot() {
+    try {
+      this._resetPeriod();
+      const prev = loadJSON('sp_session_open', null);
+      if (prev) {   // never cleared = process died in the foreground
+        Analytics.track('abnormal_exit', {
+          last_screen: prev.screen || null, last_level: prev.level || null,
+          prev_version: prev.v || null,
+          secs_since_flag: prev.t ? Math.round((Date.now() - prev.t) / 1000) : null,
+        });
+      }
+      this._flag();
+      const ua = navigator.userAgent || '';
+      const mc = ua.match(/Chrome\/(\d+)/), ma = ua.match(/Android (\d+)/);
+      return {
+        chrome: mc ? +mc[1] : null, android: ma ? +ma[1] : null,
+        webview: /; wv\)/.test(ua), mem_gb: navigator.deviceMemory || null,
+        cores: navigator.hardwareConcurrency || null,
+      };
+    } catch { return null; }
+  },
+  onHide() {
+    try {
+      try { localStorage.removeItem('sp_session_open'); } catch { /* ignore */ }
+      this._flushJank(true);
+      const p = this.per;
+      if (p && Date.now() - p.t0 >= 1000) {
+        Analytics.track('session_end', {
+          duration_s: Math.round((Date.now() - p.t0) / 1000), levels_opened: p.levels,
+          cells_filled: p.cells, errors: p.errors,
+          long_tasks: this.lt.n - p.lt0, long_task_ms: Math.round(this.lt.ms - p.ltms0),
+          screen: this.screenName,
+        });
+      }
+    } catch { /* ignore */ }
+  },
+  onShow() { try { this._resetPeriod(); this._flag(); } catch { /* ignore */ } },
+  screen(name) { try { this.screenName = name; if (name !== 'game') this.levelId = null; this._flag(); } catch { /* ignore */ } },
+  beforeFlush() {     // report long-task deltas; no event when nothing new
+    try {
+      const n = this.lt.n - this.lt.rn;
+      if (n > 0) {
+        Analytics.track('long_tasks', { count: n, total_ms: Math.round(this.lt.ms - this.lt.rms), max_ms: Math.round(this.lt.max) });
+        this.lt.rn = this.lt.n; this.lt.rms = this.lt.ms; this.lt.max = 0;
+      }
+    } catch { /* ignore */ }
+  },
+
+  // ---- performance ------------------------------------------------------
+  galleryReady() {      // first gallery render = app_ready
+    try {
+      if (this._ready) return; this._ready = true;
+      Analytics.track('app_ready', { ms_gallery: Math.round(performance.now()) });   // since timeOrigin
+    } catch { /* ignore */ }
+  },
+  firstInput() {
+    try {
+      if (this.firstInputSent) return; this.firstInputSent = true;
+      Analytics.track('first_input', { ms: Math.round(performance.now()) });
+    } catch { /* ignore */ }
+  },
+  onOpen(level) {
+    try {
+      this.levelId = level.id; this.screenName = 'game'; this._flag();
+      this.per && this.per.levels++;
+      this._flushJank(true);
+      this.lvl = { id: level.id, t0: performance.now(), frame: null, art: 'none', done: false,
+                   cells: level.palette.reduce((s, c) => s + c.count, 0), w: level.width, h: level.height };
+      const img = level.art && typeof artImages !== 'undefined' ? artImages.get(level.id) : null;
+      if (level.art && profile.settings.revealStyle === 'painting')
+        this.lvl.art = (img && img.complete && img.naturalWidth) ? 'cached' : 'pending';
+    } catch { /* ignore */ }
+  },
+  frameDrawn() {        // called from render after the first draw of a level
+    try {
+      const L = this.lvl;
+      if (!L || L.done || L.frame != null || !G.level || G.level.id !== L.id) return;
+      requestAnimationFrame(() => {     // next frame start ~ this one presented
+        try {
+          L.frame = Math.round(performance.now() - L.t0);
+          if (L.art !== 'pending') this._sendLevel();
+          else setTimeout(() => this._sendLevel(), 8000);   // art never came
+        } catch { /* ignore */ }
+      });
+    } catch { /* ignore */ }
+  },
+  artLoaded(level, ok) {
+    try {
+      const L = this.lvl;
+      if (!L || L.done || L.id !== level.id || L.art !== 'pending') return;
+      L.art = ok ? 'loaded' : 'failed'; L.artMs = Math.round(performance.now() - L.t0);
+      if (L.frame != null) this._sendLevel();
+    } catch { /* ignore */ }
+  },
+  _sendLevel() {
+    const L = this.lvl;
+    if (!L || L.done) return;
+    L.done = true;
+    Analytics.track('level_load', {
+      id: L.id, ms: L.frame, ms_art: L.artMs == null ? null : L.artMs,
+      art: L.art === 'pending' ? 'timeout' : L.art, cells: L.cells, w: L.w, h: L.h,
+    });
+  },
+  // jank sampler: starts at the first cell painted on a level (once per level
+  // per session), records gaps between consecutive DRAWN frames for 10 s.
+  onFill() {
+    try {
+      if (this.jank || !G.level || this.jankDone.has(G.level.id)) return;
+      this.jankDone.add(G.level.id);
+      this.jank = { id: G.level.id, cells: G.totalCells, t0: performance.now(), d: [] };
+    } catch { /* ignore */ }
+  },
+  drawn(now) {          // called from render once per drawn frame
+    try {
+      const prev = this.lastDraw; this.lastDraw = now;
+      const J = this.jank;
+      if (!J || !prev) return;
+      const d = now - prev;
+      if (d > 0 && d < 1000) J.d.push(d);   // longer gaps = idle/background
+      if (now - J.t0 >= 10000) this._flushJank(false);
+    } catch { /* ignore */ }
+  },
+  _flushJank(partial) {
+    const J = this.jank;
+    if (!J) return;
+    this.jank = null;
+    if (J.d.length < (partial ? 30 : 10)) return;   // too few drawn frames to mean anything
+    const s = J.d.slice().sort((a, b) => a - b);
+    Analytics.track('paint_jank', {
+      id: J.id, cells: J.cells, frames: s.length,
+      long_frames: s.filter((x) => x > 50).length,
+      p95_ms: Math.round(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]),
+      window_s: Math.round((performance.now() - J.t0) / 1000), partial: !!partial,
+    });
+  },
+};
+try {
+  if (typeof PerformanceObserver !== 'undefined' &&
+      (PerformanceObserver.supportedEntryTypes || []).includes('longtask')) {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        Telemetry.lt.n++; Telemetry.lt.ms += e.duration;
+        if (e.duration > Telemetry.lt.max) Telemetry.lt.max = e.duration;
+      }
+    }).observe({ type: 'longtask', buffered: true });
+  }
+  const _fi = () => Telemetry.firstInput();
+  addEventListener('pointerdown', _fi, { capture: true, once: true });
+  addEventListener('keydown', _fi, { capture: true, once: true });
+} catch { /* ignore */ }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) Telemetry.onShow(); });
+addEventListener('pagehide', () => { try { localStorage.removeItem('sp_session_open'); } catch { /* ignore */ } });
 // Ad integration: Google AdMob via the Capacitor community plugin on native
 // builds; a placeholder bar on plain web. Call sites are final either way.
 // TEST ad unit IDs (Google's public ones) — swap for real units + the real
@@ -116,6 +489,28 @@ const ADMOB_TEST_IDS = {                     // Google's public test units
   rewarded: 'ca-app-pub-3940256099942544/5224354917',
   interstitial: 'ca-app-pub-3940256099942544/1033173712',
 };
+// One ad unit per PLACEMENT, so AdMob reports show which placement earns.
+// Until the owner creates the new units, every placement falls back to the
+// LIVE unit of its kind in ADMOB above (kept exactly as shipped), so this
+// restructure changes nothing on the wire by itself.
+//   TODO(owner): in AdMob create these units (same app) and paste each id
+//   into `id` below. Leave null to keep using the fallback.
+//     interstitial_exit    interstitial, "Exit"    (leaving a painting)
+//     interstitial_next    interstitial, "Next"    (Next painting from the win panel)
+//     rewarded_unlock      rewarded,     "Unlock"  (watch to keep a painting)
+//     rewarded_booster     rewarded,     "Booster" (shop: coins and boosters)
+const AD_PLACEMENTS = {
+  banner:              { kind: 'banner',       id: null },   // TODO(owner): optional, banner stays on the live unit
+  // AdMob units created 2026-11-21 (app Cozy Home: Color by Number).
+  // interstitial_exit also serves the ENTRY ad: enter and exit alternate, so
+  // sharing one preloaded unit avoids a reload (and a missed fill) each time.
+  interstitial_exit:   { kind: 'interstitial', id: 'ca-app-pub-6843582433295495/9304448759' },  // serene_interstitial_exit
+  interstitial_next:   { kind: 'interstitial', id: 'ca-app-pub-6843582433295495/3581348786' },  // serene_interstitial_next
+  rewarded_unlock:     { kind: 'rewarded',     id: 'ca-app-pub-6843582433295495/6131278471' },  // serene_rewarded_unlock
+  rewarded_booster:    { kind: 'rewarded',     id: 'ca-app-pub-6843582433295495/9878951793' },  // serene_rewarded_booster
+};
+// which placement a rewarded `kind` (see showRewarded callers) belongs to
+const rewardedPlacement = (kind) => (kind === 'unlock' ? 'rewarded_unlock' : 'rewarded_booster');
 
 // Interstitial policy. These numbers are the difference between revenue and
 // a suspension, so they live together with the reasoning.
@@ -134,27 +529,7 @@ const ADMOB_TEST_IDS = {                     // Google's public test units
 //
 // Every guard below fails OPEN: an interstitial must never be the reason a
 // player cannot paint.
-const INTERSTITIAL = {
-  onOpen: true,        // an ad entering a painting
-  onExit: true,        // and one leaving it
-  onNext: true,        // "next painting" from the win panel is an exit too
-  graceOpens: 1,       // the first painting a new player opens is free
-  // Owner's setting: one free image, then an ad on every entry and every
-  // exit — roughly two per painting. Deliberate and reaffirmed, so no
-  // per-open throttle. The floor below is NOT a softening of that: it only
-  // ever fires when two ads would land within seconds of each other, which
-  // is the one pattern Google's policy names outright. Enter a painting,
-  // bounce straight back out, and you get one ad instead of two; paint for
-  // longer than the floor and you get both.
-  // Scoped to ONE painting visit: an enter-ad followed within this many
-  // seconds by an exit-ad for the SAME painting collapses to one. A blanket
-  // time floor looked equivalent and was not — it also swallowed the entry
-  // ad of the NEXT painting (you leave, see an ad, tap another painting a
-  // few seconds later, and the entry ad silently never fires). Measured,
-  // not assumed: with a blanket floor the entry placement fired zero times
-  // across a normal session.
-  bounceSeconds: 20,
-};
+const INTERSTITIAL = MONETIZATION.interstitial;   // numbers live in MONETIZATION at the top
 
 // DEV SWITCH — set true while testing on an emulator or a debug build.
 // Real ads usually will NOT appear during development: AdMob withholds
@@ -164,12 +539,16 @@ const INTERSTITIAL = {
 // Test ads always fill, so this is how you prove the wiring works.
 // MUST be false for the release build.
 const FORCE_TEST_ADS = false;
-function adUnit(kind) {
+// `what` is a placement name (AD_PLACEMENTS) or a bare kind ('banner' etc).
+function adUnit(what) {
+  const pl = AD_PLACEMENTS[what];
+  const kind = pl ? pl.kind : what;
   const u = ADMOB[kind];
-  if (!FORCE_TEST_ADS) return { id: u.id, isTesting: u.testing };
+  const id = (pl && pl.id) || u.id;                  // fallback: the live unit of this kind
+  if (!FORCE_TEST_ADS) return { id, isTesting: u.testing };
   // swap in the matching TEST unit — never request a live unit with
   // isTesting set, which would log impressions against real inventory
-  return { id: ADMOB_TEST_IDS[kind] || u.id, isTesting: true };
+  return { id: ADMOB_TEST_IDS[kind] || id, isTesting: true };
 }
 const CAP = window.Capacitor;
 const IS_NATIVE = !!(CAP && CAP.isNativePlatform && CAP.isNativePlatform());
@@ -187,6 +566,8 @@ const Ads = {
   rewardedReady: false,
   interstitialReady: false,
   _lastInterstitialAt: 0,
+  _rewardedUnit: null,        // ad unit id currently preloaded (units can differ per placement)
+  _interstitialUnit: null,
   _lastAdPlacement: null,
   _lastAdLevelId: null,
   _plugin: null,
@@ -197,6 +578,10 @@ const Ads = {
     try {
       const AdMob = this._plugin = admobPlugin();
       if (!AdMob) { this._webBanner(); return; }
+      // Google UMP consent BEFORE any ad request. Fail-open: a consent
+      // error or timeout never blocks the app (the SDK then requests ads
+      // per its own consent handling).
+      await this._consent(AdMob);
       // per-unit isTesting below is the right granularity; initializing
       // globally for testing would force test ads over the live banner
       await AdMob.initialize({ initializeForTesting: false });
@@ -206,23 +591,59 @@ const Ads = {
       // adaptive banner pinned to the OS bottom — visible on every screen;
       // the layout just reserves space via --ad-h / html.has-ad
       AdMob.addListener('bannerAdSizeChanged', (info) => {
+        // height 0 = no banner on screen (failed load / removed): give the
+        // space back so sheets and the palette do not leave a blank gap
         if (info && info.height) this._reserve(info.height);
+        else this._unreserve();
       });
       const bu = adUnit('banner');
       await AdMob.showBanner({
         adId: bu.id, adSize: 'ADAPTIVE_BANNER',
         position: 'BOTTOM_CENTER', isTesting: bu.isTesting,
       });
-      this._reserve(60);              // sensible default until the size event
+      // no space is reserved until the size event reports a loaded banner
       $('adBanner').style.display = 'none';   // native view replaces the slot
       this._prepareRewarded();
       this._prepareInterstitial();
     } catch { this._webBanner(); }    // ad failure must never break the app
   },
+  consentStatus: null,                 // last UMP status, drives the Settings row
+  consentFormAvailable: false,
+  async _consent(AdMob) {
+    try {
+      const timeout = new Promise((_, no) => setTimeout(() => no(new Error('consent timeout')), 10000));
+      const info = await Promise.race([AdMob.requestConsentInfo({}), timeout]);
+      this.consentStatus = info && info.status;
+      this.consentFormAvailable = !!(info && info.isConsentFormAvailable);
+      if (this.consentStatus === 'REQUIRED' && this.consentFormAvailable) {
+        const r = await AdMob.showConsentForm();     // waits for the player's choice
+        if (r && r.status) this.consentStatus = r.status;
+      }
+    } catch { /* fail open */ }
+    syncPrivacyRow();
+  },
+  // @capacitor-community/admob 6.2 has no privacyOptionsRequirementStatus,
+  // so "required" is read from the status: shown only where consent applies
+  // (REQUIRED / OBTAINED, i.e. EEA/UK etc.) and a form is configured.
+  privacyChoicesApply() {
+    return IS_NATIVE && this.consentFormAvailable &&
+      (this.consentStatus === 'REQUIRED' || this.consentStatus === 'OBTAINED');
+  },
+  async reopenConsent() {
+    try {
+      const r = await this._plugin.showConsentForm();
+      if (r && r.status) this.consentStatus = r.status;
+    } catch { toast('Privacy choices are unavailable right now'); }
+    syncPrivacyRow();
+  },
   _reserve(h) {
     this.bannerOn = true;
     document.documentElement.style.setProperty('--ad-h', h + 'px');
     document.documentElement.classList.add('has-ad');
+  },
+  _unreserve() {
+    document.documentElement.classList.remove('has-ad');
+    document.documentElement.style.removeProperty('--ad-h');
   },
   _webBanner() {
     // plain web (GitHub Pages / dev): keep the reserved placeholder bar
@@ -238,21 +659,27 @@ const Ads = {
       this._plugin.removeBanner().catch(() => {});
     }
   },
-  async _prepareRewarded() {
+  // `placement` picks the ad unit (AD_PLACEMENTS). Preload defaults to the
+  // placement most likely to be needed next; showRewarded/showInterstitial
+  // re-prepare when a different unit is wanted. With the fallback ids every
+  // placement shares one unit, so this is exactly the old single preload.
+  async _prepareRewarded(placement = 'rewarded_unlock') {
     try {
-      const ru = adUnit('rewarded');
+      const ru = adUnit(placement);
       await this._plugin.prepareRewardVideoAd(
         { adId: ru.id, isTesting: ru.isTesting });
+      this._rewardedUnit = ru.id;
       this.rewardedReady = true;
-    } catch { this.rewardedReady = false; }
+    } catch { this.rewardedReady = false; this._rewardedUnit = null; }
   },
-  async _prepareInterstitial() {
+  async _prepareInterstitial(placement = 'interstitial_exit') {
     if (profile.removeAds) return;
     try {
-      const iu = adUnit('interstitial');
+      const iu = adUnit(placement);
       await this._plugin.prepareInterstitial({ adId: iu.id, isTesting: iu.isTesting });
+      this._interstitialUnit = iu.id;
       this.interstitialReady = true;
-    } catch { this.interstitialReady = false; }
+    } catch { this.interstitialReady = false; this._interstitialUnit = null; }
   },
   // ALWAYS calls done(), on every path. An interstitial is a tax on a tap
   // the player already made; if anything at all goes wrong — no plugin, no
@@ -263,7 +690,14 @@ const Ads = {
     const go = () => { try { done(); } catch { /* never strand the player */ } };
     if (profile.removeAds) return go();
     if (!IS_NATIVE || !this._plugin || !navigator.onLine) return go();
-    Analytics.track('interstitial_start', { placement });
+    const unitName = placement === 'next' ? 'interstitial_next' : 'interstitial_exit';
+    // a different unit than the preloaded one: load it first, but never let
+    // that wait strand the player (fail open to the old behaviour: just go)
+    if (this._interstitialUnit !== adUnit(unitName).id) {
+      await Promise.race([this._prepareInterstitial(unitName), new Promise((r) => setTimeout(r, 4000))]);
+      if (this._interstitialUnit !== adUnit(unitName).id) return go();
+    }
+    Analytics.track('interstitial_start', { placement, unit: unitName, painting_n: paintingCount(levelId) });
     let handles = [];
     const cleanup = () => {
       for (const h of handles) { try { h.remove(); } catch { /* gone */ } }
@@ -274,11 +708,12 @@ const Ads = {
       if (settled) return;
       settled = true;
       cleanup();
-      Analytics.track('interstitial_done', { placement, why });
+      Analytics.track('interstitial_done', { placement, unit: unitName, why });
       this._lastInterstitialAt = Date.now();
       this._lastAdPlacement = placement;
       this._lastAdLevelId = levelId || null;
-      this._prepareInterstitial();       // single use, same as rewarded
+      try { Upsell.onAdDone(why); } catch { /* counting must never block the player */ }
+      this._prepareInterstitial(unitName);   // single use, same as rewarded
       go();
     };
     // addListener resolves a HANDLE, not the handle itself (Capacitor 6) —
@@ -296,49 +731,62 @@ const Ads = {
       await this._plugin.showInterstitial();
       finish('shown');
     } catch {
-      Analytics.track('interstitial_nofill', { placement });
+      Analytics.track('interstitial_nofill', { placement, unit: unitName });
       finish('nofill');
     } finally { clearTimeout(watchdog); }
   },
-  // Should this open pay a toll? Grace first, then both caps.
+  // Should this open / exit / next pay a toll? Every rule fails CLOSED here
+  // (no ad), because an ad is only ever a bonus. Order: switches, first-ad
+  // gate, bounce.
+  // Owner's rule: a new player's first two paintings are completely ad-free
+  // (entering AND leaving); the first possible interstitial is entering their
+  // 3rd DISTINCT painting. Re-opening painting 1 does not count. `levelId` is
+  // the painting being entered ('open' / 'next') or left ('exit').
   interstitialDue(placement, levelId) {
-    if (profile.removeAds) return false;
-    const on = { open: INTERSTITIAL.onOpen, exit: INTERSTITIAL.onExit, next: INTERSTITIAL.onNext };
+    const M = MONETIZATION.interstitial;
+    if (profile.removeAds || !M.enabled) return false;
+    const on = { open: M.onOpen, exit: M.onExit, next: M.onNext };
     if (!on[placement]) return false;
-    if ((profile.levelOpens || 0) < INTERSTITIAL.graceOpens) return false;
+    if (paintingCount(levelId) < M.firstAdAtPainting) return false;
     // collapse an enter/exit pair on the same painting when the player
     // bounced straight back out
-    if (placement !== 'open' && this._lastAdPlacement === 'open'
+    if (placement === 'exit' && this._lastAdPlacement === 'open'
         && levelId && this._lastAdLevelId === levelId
-        && Date.now() - (this._lastInterstitialAt || 0) < INTERSTITIAL.bounceSeconds * 1000) {
+        && Date.now() - (this._lastInterstitialAt || 0) < M.bounceSeconds * 1000) {
       return false;
     }
     return true;
   },
   async showRewarded(kind, onReward) {
-    Analytics.track('rewarded_start', { kind });
+    const placement = rewardedPlacement(kind);
+    Analytics.track('rewarded_start', { kind, placement });
     // Grant EXACTLY once. Both the showRewardVideoAd() promise and the
     // Dismissed listener can legitimately fire for one view, and leaked
     // listeners from earlier views used to fire too — so the guard is what
     // makes "one video, one reward" true rather than hoped for.
     let granted = false;
-    const grant = () => {
+    // onReward gets { filled }: false = the "no video, on us" fail-open path
+    // (nothing was watched), which callers must not treat as a permanent win
+    const grant = (filled = true) => {
       if (granted) return;
       granted = true;
-      try { onReward(); } catch { /* grant must not crash */ }
-      Analytics.track('rewarded_done', { kind });
+      try { onReward({ filled }); } catch { /* grant must not crash */ }
+      Analytics.track('rewarded_done', { kind, placement, filled });
     };
     // OFFLINE vs NO-FILL are different failures and must be handled
     // differently. Offline is the player's own network: refuse, or
     // airplane mode becomes a free-unlock cheat. No-fill is OUR supply
     // problem — see the catch below.
     if (!navigator.onLine) {
-      Analytics.track('rewarded_offline', { kind });
+      Analytics.track('rewarded_offline', { kind, placement });
       toast('You’re offline — reconnect to watch a video');
       return;
     }
     if (IS_NATIVE && this._plugin) {
       const AdMob = this._plugin;
+      // a different unit than the preloaded one: load it first (the old
+      // single-unit setup never takes this branch)
+      if (this._rewardedUnit !== adUnit(placement).id) await this._prepareRewarded(placement);
       let earned = false;
       let handles = [];
       const cleanup = () => {
@@ -382,20 +830,21 @@ const Ads = {
         // We are online but AdMob has nothing to serve. An unfilled
         // impression earns exactly nothing, so refusing the player costs
         // goodwill and gains no revenue — FAIL OPEN and let them paint.
-        Analytics.track('rewarded_nofill', { kind });
+        Analytics.track('rewarded_nofill', { kind, placement });
         toast('No video available right now — this one’s on us');
-        grant();
+        grant(false);
         this._prepareRewarded();
       }
       return;
     }
     // web placeholder: simulate a short ad then grant
-    toast('🎬 Ad playing… (placeholder)');
+    toast('Ad playing… (placeholder)');
     setTimeout(grant, 1200);
   },
 };
 
-// In-app purchase seam: remove_ads_forever ($4.99) — no banner + the whole
+// In-app purchase seam: remove_ads_forever ($4.99 US; the store sets the real
+// price per country) — no banner + the whole
 // catalog unlocked permanently. Rewarded videos REMAIN available after
 // purchase (bonus boosters are always ad-earned). On native this becomes
 // Google Play Billing (docs/PLAY_SUBMISSION.md §IAP); the web/dev build
@@ -421,6 +870,12 @@ const IAP_ENABLED = true;
 // Product id must match the one created in Play Console EXACTLY, and it is
 // permanent there.
 const IAP_PRODUCT = 'remove_ads_forever';
+// Welcome offer: a SECOND one-time (non-consumable) product that grants the
+// exact same entitlement at a lower price. Create it in Play Console as
+// `remove_ads_forever_welcome`; until it exists and is active the offer
+// simply never shows (see Offer below). Either product means "owner".
+const IAP_PRODUCT_WELCOME = 'remove_ads_forever_welcome';
+const IAP_PRODUCTS = [IAP_PRODUCT, IAP_PRODUCT_WELCOME];
 
 // Play is the source of truth for whether ads are off — never localStorage
 // alone. profile.removeAds is a CACHE so the app can boot ad-free offline;
@@ -437,11 +892,11 @@ const Billing = {
       if (!CP) return;
       const { store, ProductType, Platform } = CP;
       this._store = store;
-      store.register([{
-        id: IAP_PRODUCT,
+      store.register(IAP_PRODUCTS.map((id) => ({
+        id,
         type: ProductType.NON_CONSUMABLE,
         platform: Platform.GOOGLE_PLAY,
-      }]);
+      })));
       // No receipt validator configured, so approved transactions are
       // finished directly. finish() is the ACKNOWLEDGEMENT Google requires
       // within 3 days — skip it and Play silently refunds the purchase.
@@ -473,11 +928,28 @@ const Billing = {
   refresh() {
     if (!this._store) return;
     let owns = false;
-    try { owns = !!this._store.owned(IAP_PRODUCT); } catch { return; }
+    // either product is the same entitlement (a missing/unknown product
+    // reports not-owned; it must not hide ownership of the other one)
+    try {
+      for (const id of IAP_PRODUCTS) {
+        try { if (this._store.owned(id)) owns = true; } catch { /* not registered */ }
+      }
+    } catch { return; }
     if (owns !== !!profile.removeAds) {
       profile.removeAds = owns;
       saveNow();
       if (owns) { Ads.hideBanner(); }
+      // a purchase the player just made (this visit, <10 min ago) is a
+      // purchase, not a sync: emit iap_done and say thank you. A launch-time
+      // restore or a refund stays a quiet iap_sync.
+      const p = IAP._pending;
+      if (owns && p && Date.now() - p.at < 600000) {
+        IAP._pending = null;
+        this.loadPrice();
+        syncOwnedUI();
+        IAP.onPurchased(p.sku, p);
+        return;
+      }
       Analytics.track('iap_sync', { owns });
     }
     this.loadPrice();
@@ -487,74 +959,497 @@ const Billing = {
   // buyer seeing "$4.99" next to a euro charge is both wrong and a listing
   // problem. The constant in IAP.PRICE is only an offline fallback.
   loadPrice() {
-    try {
-      const p = this._store && this._store.get(IAP_PRODUCT);
-      const offer = p && p.getOffer && p.getOffer();
-      const phase = offer && offer.pricingPhases && offer.pricingPhases[0];
-      if (phase && phase.price) IAP.PRICE = phase.price;
-    } catch { /* keep the fallback */ }
+    const priceOf = (id) => {
+      try {
+        const p = this._store && this._store.get(id);
+        const offer = p && p.getOffer && p.getOffer();
+        const phase = offer && offer.pricingPhases && offer.pricingPhases[0];
+        return (phase && phase.price) || null;
+      } catch { return null; }
+    };
+    const reg = priceOf(IAP_PRODUCT);
+    if (reg) { IAP.PRICE = reg; this.priceLoaded = true; }
+    this.welcomePrice = priceOf(IAP_PRODUCT_WELCOME);   // null = product not in the store (yet)
   },
-  buy() {
-    if (!this.ready) { toast('Purchases are unavailable right now'); return; }
+  welcomePrice: null,
+  priceLoaded: false,       // Play's own localized price has arrived (the upsell waits for it)
+  // the welcome product exists in the store and has a localized price
+  welcomeAvailable() { return !!(this.ready && this.welcomePrice); },
+  buy(productId = IAP_PRODUCT) {
+    if (!this.ready) { IAP._pending = null; toast('Purchases are unavailable right now'); return; }
     try {
-      const p = this._store.get(IAP_PRODUCT);
+      const p = this._store.get(productId);
       const offer = p && p.getOffer && p.getOffer();
-      if (!offer) { toast('Purchases are unavailable right now'); return; }
-      offer.order();      // grant happens via the approved/finished chain
-    } catch { Analytics.track('iap_fail', {}); toast('Purchase could not be completed'); }
+      if (!offer) { IAP._pending = null; toast('Purchases are unavailable right now'); return; }
+      // grant happens via the approved/finished chain; order() RESOLVES with
+      // an error object (it does not reject) when the player backs out or
+      // the store refuses
+      Promise.resolve(offer.order()).then((err) => {
+        if (!err || !err.code) return;
+        const cancelled = !!(window.CdvPurchase && window.CdvPurchase.ErrorCode
+          && err.code === window.CdvPurchase.ErrorCode.PAYMENT_CANCELLED);
+        Analytics.track(cancelled ? 'iap_cancel' : 'iap_fail',
+          Object.assign({ sku: productId }, IAP.attribution((IAP._pending || {}).src)));
+        IAP._pending = null;
+        profile.upsell.pending = null;
+      }).catch(() => { IAP._pending = null; });
+    } catch {
+      IAP._pending = null;
+      Analytics.track('iap_fail', { sku: productId });
+      toast('Purchase could not be completed');
+    }
   },
   async restore() {
-    if (!this.ready) return;
+    if (!this.ready) { toast('Could not reach the store'); return; }
     try {
       await this._store.restorePurchases();
       this.refresh();
-      toast(profile.removeAds ? 'Purchases restored — thank you! 💚'
-                              : 'No previous purchase found on this account');
+      toast(profile.removeAds ? 'Purchase restored. Thank you.'
+                              : 'No earlier purchase found on this Google account');
     } catch { toast('Could not reach the store'); }
   },
 };
 
 const IAP = {
-  PRICE: '$4.99',
+  PRICE: '$4.99',   // offline fallback only; Play's localized price replaces it (Billing.loadPrice)
   owned() { return !!profile.removeAds; },
-  buy() {
-    if (this.owned()) { toast('Already unlocked — thank you! 💚'); return; }
-    Analytics.track('iap_start', {});
+  _pending: null,   // { sku, at, src } for the purchase in flight (memory only)
+  // `src` = which surface started it: upsell | unlock_sheet | shop | settings | offer
+  buy(productId = IAP_PRODUCT, src) {
+    if (this.owned()) { toast('Already unlocked — thank you!'); return; }
+    src = src || 'other';
+    this._pending = { sku: productId, at: Date.now(), src };
+    Analytics.track('iap_start', Object.assign({ sku: productId, src }, this.attribution(src)));
     if (IS_NATIVE) {
-      Billing.buy();
+      Billing.buy(productId);
       return;
     }
-    this.grant();   // web/dev placeholder — the store build charges first
+    this.grant(productId);   // web/dev placeholder — the store build charges first
+    const p = this._pending; this._pending = null;
+    this.onPurchased(productId, p);
   },
-  grant() {
+  // the entitlement alone (no UI)
+  grant(productId = IAP_PRODUCT) {
     profile.removeAds = true;
     saveNow();
+  },
+  // Which sheet earned this purchase? A purchase started FROM the upsell sheet
+  // carries its trigger and variant (assisted: false). One started anywhere
+  // else within 72 h of a sheet shown carries that sheet's (assisted: true).
+  attribution(src) {
+    const U = profile.upsell || {};
+    const now = Date.now();
+    const pend = U.pending, last = U.last;
+    if (src === 'upsell' && pend) {
+      return { upsell_trigger: pend.trigger, upsell_variant: pend.variant, assisted: false,
+               hours_since_upsell: last ? Math.round((now - last.at) / 36e5) : null };
+    }
+    if (last && now - last.at < 72 * 36e5) {
+      return { upsell_trigger: last.trigger, upsell_variant: last.variant, assisted: true,
+               hours_since_upsell: Math.round((now - last.at) / 36e5) };
+    }
+    return { upsell_trigger: null, upsell_variant: null, assisted: false, hours_since_upsell: null };
+  },
+  // Every successful purchase ends here (web placeholder and Play alike).
+  onPurchased(productId = IAP_PRODUCT, pending) {
+    const src = (pending && pending.src) || 'other';
+    const attr = this.attribution(src);
+    Analytics.track('iap_done', Object.assign({ sku: productId, src }, attr));
     Ads.hideBanner();
     syncOwnedUI();
-    if ($('gallery').classList.contains('active')) buildGallery();
-    Analytics.track('iap_done', {});
-    toast('Everything unlocked, ads removed — thank you! 💚');
+    if ($('gallery').classList.contains('active')) buildGallery();   // Watch pills go at once
+    Upsell.thanks(attr);
+    profile.upsell.pending = null;
+    saveNow();
   },
 };
 function syncOwnedUI() {
+  syncAdFreeBtn();
   const owned = IAP.owned();
   for (const id of ['setBuyAll', 'shopBuyAll']) {
     const b = $(id);
-    if (b) { b.textContent = owned ? '✓ Owned' : IAP.PRICE; b.disabled = owned; }
+    if (b) { b.textContent = owned ? tr('Owned') : IAP.PRICE; b.disabled = owned; }
   }
+  // Settings > Purchases: owners get the single owned row, no restore
+  if ($('rowGoAdFree')) {
+    $('rowGoAdFree').style.display = owned ? 'none' : '';
+    $('rowOwned').style.display = owned ? '' : 'none';
+    $('rowRestorePurchase').style.display = (owned || !IS_NATIVE) ? 'none' : '';
+  }
+  Upsell.syncPrice();
   // unlockBuyAll carries the price inside a sentence, so it was the one
   // button syncOwnedUI never touched — it would have kept showing the
   // hardcoded fallback after Play returned a different (or localized)
   // price. Rebuilt from IAP.PRICE like the others.
   const u = $('unlockBuyAll');
   if (u) {
-    u.textContent = owned ? '✓ You own every painting'
-      : `✨ Unlock everything forever — ${IAP.PRICE}`;
+    if (owned) u.replaceChildren(icon('check'), document.createTextNode(' ' + tr('You own every painting')));
+    else u.textContent = tr('Unlock everything · {price}', { price: IAP.PRICE });
     u.disabled = owned;
   }
 }
+// ---------------------------------------------------------------- welcome offer
+// ONE calm sheet, ONCE per install: a one-time "everything unlocked, no ads"
+// at the store's own (lower) price, via the second Play product. Shown after
+// the 3rd finished painting, from the 3rd launch on, inside a 72 h window that
+// starts the first moment it could show. Never over another sheet, a win
+// panel, an ad or an ask; no countdown, no struck-through price, no repeat.
+// If the product is not in the store (not created yet, unfetched, offline)
+// Billing.welcomeAvailable() is false and nothing ever appears.
+const Offer = {
+  _timer: null,
+  _live: false,
+  _bought: false,
+  eligible() {
+    const O = MONETIZATION.offer;
+    if (!O.enabled || profile.removeAds) return false;          // owners never see it
+    if (profile.welcomeOffer && profile.welcomeOffer.shownAt) return false;   // once, ever
+    return (profile.imagesCompleted || 0) >= O.afterPaintings
+      && (profile.opens || 0) >= O.fromSession;
+  },
+  // Returns true when the sheet is scheduled (so the caller skips other asks).
+  maybeShow(delay = 900) {
+    if (!this.eligible() || !Billing.welcomeAvailable()) return false;
+    const w = profile.welcomeOffer = profile.welcomeOffer || {};
+    if (!w.since) { w.since = Date.now(); saveSoon(); }          // the 72 h clock starts here
+    if (Date.now() - w.since > MONETIZATION.offer.windowHours * 3600000) return false;
+    if (this._timer) return true;
+    this._timer = setTimeout(() => { this._timer = null; this._open(); }, delay);
+    return true;
+  },
+  _open() {
+    if (!this.eligible() || !Billing.welcomeAvailable()) return;
+    // never stacked: any open sheet, the win panel, or a non-gallery screen
+    // means "not now" (a later calm moment inside the window retries)
+    if (document.querySelector('.sheet-wrap.open, #winOverlay.open')) return;
+    if (!$('gallery').classList.contains('active')) return;
+    profile.welcomeOffer.shownAt = Date.now();
+    saveNow();
+    this._live = true; this._bought = false;
+    $('offerBuy').textContent = tr('Get it for {price}', { price: Billing.welcomePrice });
+    $('offerSheet').classList.add('open');
+    Analytics.track('offer_shown', { sku: IAP_PRODUCT_WELCOME });
+  },
+};
+if ($('offerSheet')) {
+  $('offerBuy').addEventListener('click', () => {
+    Offer._bought = true;
+    Analytics.track('offer_buy', { sku: IAP_PRODUCT_WELCOME });
+    closeSheet($('offerSheet'));
+    IAP.buy(IAP_PRODUCT_WELCOME, 'offer');
+  });
+  $('offerNo').addEventListener('click', () => closeSheet($('offerSheet')));
+  // every other way out (backdrop, close button, back gesture) counts as a dismiss too
+  new MutationObserver(() => {
+    if ($('offerSheet').classList.contains('open') || !Offer._live) return;
+    Offer._live = false;
+    if (!Offer._bought) Analytics.track('offer_dismiss', { sku: IAP_PRODUCT_WELCOME });
+  }).observe($('offerSheet'), { attributes: true, attributeFilter: ['class'] });
+}
+// ---------------------------------------------------------------- go ad-free sheet
+// ONE calm sheet for the one-time "remove ads, open every painting" purchase
+// (docs/UPSELL_DESIGN.md). Three automatic moments, all in the gallery and
+// never over a painting: after the 3rd shown ad of a visit (T1 after_ad), on
+// the 2nd locked painting tapped in a visit (T2 locked, next to the video
+// option) and after a finished painting from day 2 (T3 after_finish).
+// Hard caps: 1 automatic sheet per visit, 1 per 24 h, 7 days apart after 3
+// dismissals in a row, 30 days after 6. Never for owners, never before the
+// player has ENTERED the painting where ads start, never while painting or
+// over another sheet / rating card / replay. Every guard fails CLOSED (no
+// sheet); every purchase path fails OPEN (the player can always paint).
+//
+// Upsell.open(trigger) is the player's own tap (the persistent "Go ad-free"
+// button, Settings): it ignores the caps and never counts as a dismissal.
+const UPSELL_COLLAGE = ['dusk_cottage', 'bridge_lighthouse', 'cat_window'];
+const Upsell = {
+  visit: { ads: 0, lockedTaps: 0, shown: false, skipped: {} },
+  _timer: null,
+  _live: null,            // { trigger, variant, auto, openedAt, levelId, bought, watched, how }
+  _hiddenAt: 0,
+  _startLevel: null,      // locked context: the painting to open after the thank-you
+  _testRestore: false,    // QA seam: show the Restore link on the web build too
+  paintingTotal() { return LEVELS.filter((l) => l.cat !== 'myphotos').length; },
+  daysSinceInstall() { return Math.floor((Date.now() - (profile.installedAt || Date.now())) / 864e5); },
+  // 'A' | 'B' from the knob; 'split' = parity of the install id
+  variant() {
+    const v = MONETIZATION.upsell.variant;
+    if (v !== 'split') return v === 'B' ? 'B' : 'A';
+    let id = 'anon';
+    try { id = localStorage.getItem('sp_install') || id; } catch { /* storage blocked */ }
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h += id.charCodeAt(i);
+    return h % 2 ? 'B' : 'A';
+  },
+  gapMs() {
+    const U = MONETIZATION.upsell, n = profile.upsell.dismissStreak || 0;
+    if (n >= U.longBackoffAfter) return U.longBackoffDays * 864e5;
+    if (n >= U.backoffAfter) return U.backoffDays * 864e5;
+    return U.gapHours * 36e5;
+  },
+  // Guards 1-6 and 8 of the spec. Returns a reason string or null.
+  blocked() {
+    const U = MONETIZATION.upsell;
+    if (!IAP_ENABLED || !U.enabled || profile.removeAds) return 'off';
+    // match the ad rule: no sheet before the painting where ads start
+    if (paintingCount() < Math.max(U.minPaintings, MONETIZATION.interstitial.firstAdAtPainting)) return 'new_player';
+    if (!navigator.onLine) return 'offline';
+    if (IS_NATIVE && !(Billing.ready && Billing.priceLoaded)) return 'billing';
+    const w = profile.welcomeOffer;
+    if ((Offer.eligible() && Billing.welcomeAvailable())
+        || (w && w.shownAt && Date.now() - w.shownAt < 864e5)) return 'welcome_offer';
+    if (this.visit.shown) return 'cap_visit';
+    if (Date.now() - (profile.upsell.shownAt || 0) < this.gapMs()) {
+      return (profile.upsell.dismissStreak || 0) >= U.backoffAfter ? 'backoff' : 'cap_day';
+    }
+    return null;
+  },
+  // Guard 7: nothing else is on screen or due. `anyScreen` (T2) accepts the
+  // search and wall screens too, since the player tapped a card there.
+  quiet(anyScreen) {
+    if (document.querySelector('.sheet-wrap.open, #winOverlay.open, #replayOverlay.open')) return false;
+    if (anyScreen ? $('game').classList.contains('active') : !$('gallery').classList.contains('active')) return false;
+    if (Date.now() - (Review._askedAt || 0) < 60000) return false;   // Google's card is invisible to us
+    return true;
+  },
+  skip(trigger, reason) {
+    if (reason === 'off' || this.visit.skipped[reason]) return;
+    this.visit.skipped[reason] = true;
+    Analytics.track('upsell_skipped', { trigger, reason });
+  },
+  // test seam as well as the real hook: called from Ads.showInterstitial finish()
+  onAdDone(why) {
+    if (why !== 'shown' && why !== 'dismissed') return;
+    this.visit.ads++;
+    profile.upsell.totalAds = (profile.upsell.totalAds || 0) + 1;
+    saveSoon();
+  },
+  // The player has just arrived in the gallery from a painting. ctx = { finished, level }:
+  // `finished` means "this arrival follows the win panel" (T3 candidate).
+  onGalleryArrive(ctx) {
+    ctx = ctx || {};
+    const U = MONETIZATION.upsell, v = this.visit;
+    let trigger = null;
+    if (ctx.finished && this.daysSinceInstall() >= U.finishMinDays) trigger = 'after_finish';
+    else if (v.ads >= U.afterAds || (v.ads >= U.afterAdsReturning && profile.upsell.totalAds >= U.returningAds)) trigger = 'after_ad';
+    if (!trigger) return false;
+    const why = this.blocked();
+    if (why) { this.skip(trigger, why); return false; }
+    clearTimeout(this._timer);
+    const level = ctx.level || null;
+    // re-checks every guard when it fires; a player who has tapped on is left alone
+    this._timer = setTimeout(() => { this._timer = null; this._open(trigger, level, true, false); }, 700);
+    return true;
+  },
+  // T2. Returns true when the sheet took the tap (the video is its second button).
+  onLockedTap(level) {
+    if (this.visit.lockedTaps < MONETIZATION.upsell.lockedTap) return false;
+    return this._open('locked', level, true, true);
+  },
+  // The player's own tap: no caps, no dismissal count, still never for owners.
+  open(trigger) {
+    if (!IAP_ENABLED || profile.removeAds) return false;
+    if ($('upsellSheet').classList.contains('open')) return true;
+    return this._open(trigger === 'settings' ? 'settings' : 'chip', null, false, false);
+  },
+  _collageLevels() {
+    const has = (l) => l && l.art;
+    const out = UPSELL_COLLAGE.map((id) => LEVELS.find((l) => l.id === id)).filter(has);
+    for (const l of LEVELS) {
+      if (out.length >= 3) break;
+      if (has(l) && l.cat !== 'myphotos' && !out.includes(l)) out.push(l);
+    }
+    return out.slice(0, 3);
+  },
+  _fillCollage(box) {
+    box.replaceChildren();
+    const ls = this._collageLevels();
+    box.className = 'up-hero ' + (ls.length >= 3 ? 'trio' : 'one');
+    for (const l of ls) box.appendChild(this._img(l.art, () => {}));
+  },
+  _img(src, onerror) {
+    const im = new Image();
+    im.alt = ''; im.loading = 'eager'; im.decoding = 'async';
+    im.onerror = onerror;
+    im.src = src;
+    return im;
+  },
+  // hero art: the painting itself for locked / after_finish (with a name chip),
+  // else the three-painting collage; any failure falls back to the collage
+  _hero(trigger, level) {
+    const box = $('upHero');
+    const single = (trigger === 'locked' || trigger === 'after_finish') && level && level.art;
+    if (!single) { this._fillCollage(box); return 'collage'; }
+    box.replaceChildren();
+    box.className = 'up-hero one';
+    box.appendChild(this._img(level.art, () => { if (this._live) this._fillCollage(box); }));
+    const tag = el('div', 'up-tag');
+    tag.id = 'upTag';
+    const ico = trigger === 'locked'
+      ? '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'
+      : '<path d="m5 12.5 4.5 4.5L19 7.5"/>';
+    tag.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + ico + '</svg>';
+    tag.appendChild(el('span', '', trigger === 'locked' ? tr(level.name)
+      : tr('{name}, finished', { name: tr(level.name) })));
+    box.appendChild(tag);
+    return level.id;
+  },
+  // "Unlock everything <dot> $4.99" with the dot dimmed, from the store price
+  _label(btn) {
+    const full = tr('Unlock everything · {price}', { price: IAP.PRICE });
+    const i = full.lastIndexOf(IAP.PRICE);
+    btn.replaceChildren();
+    if (i < 0) { btn.textContent = full; return; }
+    const head = full.slice(0, i).replace(/[\s·]+$/, '');
+    btn.appendChild(el('span', '', head));
+    btn.appendChild(el('span', 'pr', '·'));
+    btn.appendChild(el('span', '', IAP.PRICE));
+  },
+  // price (and the "{n}" counts) follow Play's price the moment it arrives
+  syncPrice() {
+    const n = this.paintingTotal();
+    if ($('upBuy')) this._label($('upBuy'));
+    if ($('upCount')) $('upCount').textContent = tr('All {n} paintings open', { n });
+    if ($('setBuySub')) $('setBuySub').textContent = tr('No ads, all {n} paintings open', { n });
+    if (profile.removeAds && $('upsellSheet') && $('upsellSheet').classList.contains('open')) {
+      if (this._live) this._live.how = 'owned';
+      closeSheet($('upsellSheet'));
+    }
+  },
+  _copy(trigger, variant, n) {
+    const B = variant === 'B';
+    if (trigger === 'after_ad') return B
+      ? [tr('Your whole studio, no ads'), tr('All {n} paintings, open for good, for one payment.', { n })]
+      : [tr('Prefer to paint without breaks?'), tr('One purchase turns the ads off and opens every painting.')];
+    if (trigger === 'locked') return B
+      ? [tr('Every painting, open for good'), tr('One payment opens all {n}. Or watch a short video for this one.', { n })]
+      : [tr('Unlock all {n} paintings at once', { n }), tr('Or watch a short video to paint this one today.')];
+    if (trigger === 'after_finish') return B
+      ? [tr('Another one for your gallery'), tr('Open all {n} paintings and paint without ads.', { n })]
+      : [tr('Loved that one?'), tr('Open every painting and paint without ads.')];
+    return [tr('Go ad-free'), tr('One purchase turns the ads off and opens every painting.')];   // chip, settings
+  },
+  _open(trigger, level, auto, relaxed) {
+    if (auto) {
+      const why = this.blocked() || (this.quiet(relaxed) ? null : 'busy');
+      if (why) { this.skip(trigger, why); return false; }
+    } else if (!IAP_ENABLED || profile.removeAds) return false;
+    const U = profile.upsell;
+    const variant = (trigger === 'chip' || trigger === 'settings') ? 'A' : this.variant();   // the manual copy is A
+    const n = this.paintingTotal();
+    const [head, sub] = this._copy(trigger, variant, n);
+    const heroId = this._hero(trigger, level);
+    this._live = { trigger, variant, auto, openedAt: Date.now(), levelId: level ? level.id : null,
+                   bought: false, watched: false, how: null };
+    $('upTitle').textContent = head;
+    $('upSub').textContent = sub;
+    this.syncPrice();
+    $('upWatch').hidden = trigger !== 'locked';
+    $('upLegal').textContent = trigger === 'locked'
+      ? tr('Finish a painting and it stays open for good, with or without the purchase.')
+      : tr('One payment through Google Play. Nothing renews.');
+    $('upRestore').hidden = auto || !(IS_NATIVE || this._testRestore);
+    if (auto) { U.shownAt = Date.now(); U.shows = (U.shows || 0) + 1; }
+    U.last = { trigger, variant, at: Date.now() };
+    this.visit.shown = true;
+    saveNow();
+    $('upsellSheet').classList.add('open');
+    Analytics.track('upsell_shown', {
+      trigger, variant, auto, hero: heroId, visit_ads: this.visit.ads, total_ads: U.totalAds || 0,
+      locked_taps: this.visit.lockedTaps, shows: U.shows || 0, dismiss_streak: U.dismissStreak || 0,
+      price: IAP.PRICE,
+    });
+    return true;
+  },
+  // ---- thank-you (called from IAP.onPurchased) ----
+  thanks(attr) {
+    attr = attr || {};
+    const open = [...document.querySelectorAll('.sheet-wrap.open')];
+    open.forEach((w) => closeSheet(w));
+    const show = () => {
+      this._fillCollage($('thanksHero'));
+      $('thanksSub').textContent = tr('The ads are off and all {n} paintings are open, for good.', { n: this.paintingTotal() });
+      $('thanksSheet').classList.add('open');
+      Analytics.track('upsell_thanks', { trigger: attr.upsell_trigger || null, variant: attr.upsell_variant || null });
+    };
+    // a sheet that was just closed hands its history entry back first
+    setTimeout(show, 380);
+  },
+  _closeThanks() {
+    closeSheet($('thanksSheet'));
+    const level = this._startLevel;
+    this._startLevel = null;
+    pendingUnlock = null;
+    if (level) openLevel(level, { noAd: true });
+  },
+};
+// the replay's rain bed never plays into a hidden app
+document.addEventListener('visibilitychange', () => { if (document.hidden) Sound.bedStop(); });
+// a new visit starts when the app returns after 30 minutes or more away
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { Upsell._hiddenAt = Date.now(); return; }
+  if (Upsell._hiddenAt && Date.now() - Upsell._hiddenAt >= 30 * 60000) {
+    Upsell.visit = { ads: 0, lockedTaps: 0, shown: false, skipped: {} };
+  }
+  Upsell._hiddenAt = 0;
+});
+if ($('upsellSheet')) {
+  $('upBuy').addEventListener('click', () => {
+    const L = Upsell._live;
+    if (!L) return;
+    L.bought = true;
+    const U = profile.upsell;
+    U.dismissStreak = 0;                       // interest, even if Google's sheet is then backed out of
+    U.pending = { trigger: L.trigger, variant: L.variant, at: Date.now() };
+    Analytics.track('upsell_buy', { trigger: L.trigger, variant: L.variant,
+      secs: Math.round((Date.now() - L.openedAt) / 1000) });
+    Upsell._startLevel = L.trigger === 'locked' ? pendingUnlock : null;
+    saveNow();
+    closeSheet($('upsellSheet'));
+    IAP.buy(IAP_PRODUCT, 'upsell');
+  });
+  $('upWatch').addEventListener('click', () => {
+    const L = Upsell._live;
+    const level = pendingUnlock;
+    if (!L || !level) return;
+    L.watched = true;
+    Analytics.track('upsell_watch', { trigger: 'locked', variant: L.variant, id: level.id });
+    closeSheet($('upsellSheet'));
+    startUnlock(level);
+  });
+  $('upNo').addEventListener('click', () => {
+    if (Upsell._live) Upsell._live.how = 'not_now';
+    closeSheet($('upsellSheet'));
+  });
+  $('upRestore').addEventListener('click', () => {
+    if (Upsell._live) Upsell._live.how = 'restore';
+    closeSheet($('upsellSheet'));
+    Billing.restore();
+  });
+  // every way out of the sheet lands here: Not now, backdrop, Android Back.
+  // Created before the sheet-history observer, so dataset.fromPop is still set.
+  new MutationObserver(() => {
+    const sh = $('upsellSheet');
+    const L = Upsell._live;
+    if (sh.classList.contains('open') || !L) return;
+    Upsell._live = null;
+    if (L.bought || L.watched || L.how === 'owned' || L.how === 'restore') return;
+    if (L.trigger === 'locked') pendingUnlock = null;          // nothing left pending
+    const how = L.how || (sh.dataset.fromPop === '1' ? 'back' : 'backdrop');
+    if (L.auto) { profile.upsell.dismissStreak = (profile.upsell.dismissStreak || 0) + 1; saveNow(); }
+    Analytics.track('upsell_dismiss', { trigger: L.trigger, variant: L.variant, how,
+      secs: Math.round((Date.now() - L.openedAt) / 1000) });
+  }).observe($('upsellSheet'), { attributes: true, attributeFilter: ['class'] });
+  $('thanksOk').addEventListener('click', () => Upsell._closeThanks());
+  new MutationObserver(() => {      // backdrop / Back: no painting is opened
+    if (!$('thanksSheet').classList.contains('open')) Upsell._startLevel = null;
+  }).observe($('thanksSheet'), { attributes: true, attributeFilter: ['class'] });
+}
 // the web build (GitHub Pages, dev preview) has no notification plugin, so
 // hide the controls rather than offer a switch that does nothing
+function syncPrivacyRow() {
+  const r = $('rowPrivacy');
+  if (r) r.style.display = Ads.privacyChoicesApply() ? '' : 'none';
+}
 function applyReminderVisibility() {
   if (Notify.available()) return;
   for (const id of ['rowReminders', 'rowReminderTime']) {
@@ -573,6 +1468,7 @@ function applyIapVisibility() {
     const row = b.closest('.row');
     (row || b).remove();
   }
+  for (const id of ['rowPurchasesHead', 'rowRestorePurchase', 'rowOwned']) { const r = $(id); if (r) r.remove(); }
 }
 
 // ---------------------------------------------------------------- reminders
@@ -607,6 +1503,14 @@ const REMINDER_COPY = [
   { t: 'A quiet corner awaits',     b: '{name} is today’s picture.' },
   { t: 'Whenever you’re ready', b: "Today's painting is {name}. Take your time." },
   { t: 'A painting for today',      b: '{name} — no rush, it’ll keep.' },
+];
+
+// Used instead of REMINDER_COPY on a day a new painting is released. Same
+// tone: an invitation, never urgency, never a streak.
+const REMINDER_DROP_COPY = [
+  { t: 'A new painting has arrived', b: '{name} is new today. Whenever you’d like a look.' },
+  { t: 'Something new in the studio', b: '{name} just arrived. No rush at all.' },
+  { t: 'Today’s painting is brand new', b: '{name} — a quiet few minutes, whenever it suits you.' },
 ];
 
 const Notify = {
@@ -654,11 +1558,16 @@ const Notify = {
     } catch { /* never fatal */ }
   },
   copyFor(k, dayNumber) {
-    const c = REMINDER_COPY[(k - 1) % REMINDER_COPY.length];   // already translated by applyLocale()
-    const id = dailyLevelIdFor(dayNumber);
+    // a scheduled drop that day (known from the cached catalog even though the
+    // painting itself is not in LEVELS yet) is named, with its own copy
+    const drop = DROP_META[dateOfDay(dayNumber)];
+    const c = drop ? REMINDER_DROP_COPY[(k - 1) % REMINDER_DROP_COPY.length]
+                   : REMINDER_COPY[(k - 1) % REMINDER_COPY.length];   // already translated by applyLocale()
+    const id = drop ? drop.id : dailyLevelIdFor(dayNumber);
     const lvl = id && LEVELS.find((l) => l.id === id);
-    const name = lvl ? lvl.name : tr('a new painting');
-    return { title: c.t.replace('{name}', name), body: c.b.replace('{name}', name) };
+    const name = drop ? drop.name : lvl ? lvl.name : tr('a new painting');
+    return { title: c.t.replace('{name}', name), body: c.b.replace('{name}', name),
+             kind: drop ? 'drop' : 'daily', levelId: id || null };
   },
   async reschedule() {
     if (!this.available() || !profile.settings.reminders) return;
@@ -666,7 +1575,7 @@ const Notify = {
     try {
       await this.clear();          // opening the app pushes the series back
       const hour = profile.settings.reminderTime === 'evening' ? 19 : 10;
-      const today = Math.floor(Date.now() / 86400000);
+      const today = localDayNumber();
       const notifications = [];
       for (let k = 1; k <= REMINDER_DAYS; k++) {
         const at = new Date();
@@ -675,6 +1584,7 @@ const Notify = {
         const c = this.copyFor(k, today + k);
         notifications.push({
           id: REMINDER_ID_BASE + k, title: c.title, body: c.body,
+          extra: { k, kind: c.kind, levelId: c.levelId },   // read back by notif_open
           schedule: { at },        // inexact by design
         });
       }
@@ -690,6 +1600,7 @@ const Notify = {
           id: REMINDER_ID_BASE + 100 + days,
           title: ev.label,
           body: `A limited collection of ${LEVELS.filter((l) => l.cat === ev.cat).length} paintings is here.`,
+          extra: { k: days, kind: 'collection', levelId: null },
           schedule: { at },
         });
       }
@@ -698,17 +1609,91 @@ const Notify = {
   },
 };
 
+// ---------------------------------------------------------------- return tracking
+// session_start fires on a cold start and when the app comes back after >= 30 minutes in the
+// background; notif_open when a reminder is tapped (the tap lands on Home with that painting
+// first). Both ride the Analytics buffer. docs/RETENTION_PLAN.md build 18 item 1.
+const Return = {
+  AWAY_MS: 30 * 60000, hiddenAt: 0, pending: null,
+  _send(via, hoursAway) {
+    this.pending = null;
+    const prev = this.prevOpen;
+    Analytics.track('session_start', {
+      via, hours_away: hoursAway == null ? null : Math.round(hoursAway * 10) / 10,
+      days_since_last_open: prev ? Math.floor((Date.now() - prev) / 86400000) : null,
+    });
+    profile.lastOpenAt = Date.now();
+  },
+  // short delay so a notification tap that launched/resumed the app can relabel it via='notif'
+  queue(via, hoursAway) {
+    if (this.pending) return;
+    this.pending = { via, hoursAway, t: setTimeout(() => this._send(this.pending.via, this.pending.hoursAway), 700) };
+  },
+  hide() { if (!this.hiddenAt) this.hiddenAt = Date.now(); profile.lastOpenAt = Date.now(); saveNow(); },
+  show() {
+    const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
+    this.hiddenAt = 0;
+    if (away >= this.AWAY_MS) {
+      homeInvalidate();                              // a new visit: re-deal the Home order
+      HG.viewedChips && HG.viewedChips.clear();
+      this.prevOpen = Date.now() - away;
+      this.queue('resume', away / 3600000);
+    }
+  },
+  notif(extra) {
+    try {
+      const x = extra || {};
+      Analytics.track('notif_open', { k: x.k == null ? null : x.k, kind: x.kind || null, level_id: x.levelId || null });
+      if (this.pending) { clearTimeout(this.pending.t); this._send('notif', this.pending.hoursAway); }
+      if (x.levelId && LEVELS.some((l) => l.id === x.levelId)) {
+        homeFocusId = x.levelId; homeInvalidate(); homeChip = 'all'; homeState = null;
+        const active = document.querySelector('.screen.active');
+        if (active && active.id === 'game') saveNow();
+        if (!active || active.id !== 'gallery') showScreen('gallery'); else buildGallery();
+        if (HG.ready) homeScrollTo(0);
+      }
+    } catch { /* telemetry must never break the app */ }
+  },
+  init() {
+    this.prevOpen = profile.lastOpenAt || 0;
+    this.queue('cold', this.prevOpen ? (Date.now() - this.prevOpen) / 3600000 : null);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.hide(); else this.show(); });
+    // registered before any await so a launching tap is not missed
+    try {
+      const LN = Notify.plugin();
+      if (IS_NATIVE && LN && LN.addListener) {
+        LN.addListener('localNotificationActionPerformed', (a) => {
+          const n = (a && a.notification) || {};
+          this.notif(n.extra);
+        });
+      }
+    } catch { /* no plugin on web */ }
+  },
+};
+
 function bufferError(entry) {
+  if (!entry.u) {     // handled errors from catch blocks (unhandled ones are sent by the listeners below)
+    const m = String(entry.m || ''), i = m.indexOf(': ');
+    Telemetry.exception({ name: 'HandledError', message: m }, { handled: true, mechanism: i > 0 ? m.slice(0, i) : 'bufferError', type: 'HandledError' });
+  }
+  delete entry.u;
   try {
     const errs = loadJSON('sp_errors', []);
     errs.push(Object.assign({ t: Date.now() }, entry));
     localStorage.setItem('sp_errors', JSON.stringify(errs.slice(-20)));
   } catch { /* ditto */ }
 }
-addEventListener('error', (e) =>
-  bufferError({ m: String(e.message), s: `${e.filename || ''}:${e.lineno || 0}` }));
-addEventListener('unhandledrejection', (e) =>
-  bufferError({ m: 'unhandledrejection: ' + String(e.reason && e.reason.message || e.reason) }));
+addEventListener('error', (e) => {
+  bufferError({ m: String(e.message), s: `${e.filename || ''}:${e.lineno || 0}`, u: 1 });
+  Telemetry.exception(e.error || { name: 'Error', message: e.message },
+    { handled: false, mechanism: 'onerror', file: e.filename, line: e.lineno, col: e.colno });
+});
+addEventListener('unhandledrejection', (e) => {
+  bufferError({ m: 'unhandledrejection: ' + String(e.reason && e.reason.message || e.reason), u: 1 });
+  const r = e.reason;
+  Telemetry.exception(r instanceof Error ? r : { name: 'UnhandledRejection', message: r },
+    { handled: false, mechanism: 'onunhandledrejection', type: 'UnhandledRejection' });
+});
 
 // ---------------------------------------------------------------- storage
 function loadJSON(key, fallback) {
@@ -719,16 +1704,42 @@ const profile = Object.assign({}, STARTING_PROFILE, loadJSON('sp_profile', {}));
 profile.boosters = Object.assign({}, STARTING_PROFILE.boosters, profile.boosters);
 profile.settings = Object.assign({}, STARTING_PROFILE.settings, profile.settings);
 // retired themes (kawaii-era jackpot/slime) fall back to the calm default
-if (!['music', 'bowl', 'pop', 'tap', 'drop', 'keys'].includes(profile.settings.fillSound)) {
+if (!['soft', 'music', 'bowl', 'pop', 'tap', 'drop', 'keys'].includes(profile.settings.fillSound)) {
   profile.settings.fillSound = 'bowl';
 }
 if (!['painting', 'shimmer'].includes(profile.settings.revealStyle)) {
   profile.settings.revealStyle = 'painting';
 }
 profile.removeAds = !!profile.removeAds;
+profile.upsell = Object.assign({}, STARTING_PROFILE.upsell, profile.upsell);
 profile.levelOpens = profile.levelOpens || 0;
+// Distinct paintings the player has ever opened (drives the first-ad rule).
+// Players from before this build are seeded from the paintings they have
+// saved progress for, so nobody gets a fresh ad-free window.
+if (!Array.isArray(profile.openedIds)) {
+  profile.openedIds = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('sp_prog_')) profile.openedIds.push(k.slice(8));
+    }
+  } catch { /* storage blocked */ }
+}
+// store-review pacing (Review.maybeAsk): players asked under the old ladder
+// start their 30-day gap now
+if (profile.reviewAsks && !profile.reviewLastAt) profile.reviewLastAt = Date.now();
+function paintingCount(plusId) {
+  const n = profile.openedIds.length;
+  return n + (plusId && !profile.openedIds.includes(plusId) ? 1 : 0);
+}
 profile.seenUnlockExplainer = !!profile.seenUnlockExplainer;
 delete profile.unlocked;   // retired pre-release model (permanent ad unlocks)
+delete profile.keepUnlocked;   // retired in build 18 (video unlocks are per visit again)
+// finished paintings: id -> timestamp, never cleared (a refund of remove-ads
+// must not relock what was earned by finishing)
+if (!profile.finishedUnlocked || typeof profile.finishedUnlocked !== 'object' || Array.isArray(profile.finishedUnlocked)) {
+  profile.finishedUnlocked = {};
+}
 // dark mode: first run follows the device preference, then the toggle rules
 if (profile.settings.dark === undefined) {
   profile.settings.dark = matchMedia('(prefers-color-scheme: dark)').matches;
@@ -739,11 +1750,72 @@ function applyTheme() {
   const t = $('darkToggle');
   if (t) {
     t.classList.toggle('on', dark);
-    t.querySelector('i').textContent = dark ? '🌙' : '☀️';
+    t.querySelector('i').replaceChildren(icon(dark ? 'moon' : 'sun'));
   }
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = dark ? '#131418' : '#ffffff';
+  // Native status bar icons: LIGHT style = dark icons for a light page, and
+  // vice versa. No-op unless the @capacitor/status-bar plugin is installed.
+  try {
+    const SB = IS_NATIVE && CAP.Plugins && CAP.Plugins.StatusBar;
+    if (SB) SB.setStyle({ style: dark ? 'DARK' : 'LIGHT' });
+  } catch { /* cosmetic only */ }
   if (typeof resizeBoard === 'function' && board) resizeBoard();   // rebuild canvas wash
+}
+
+// ---- fill order (for the colouring replay) ---------------------------------
+// The order cells were painted is stored with the progress record as `o`:
+// zigzag-varint DELTAS between consecutive cell indices, base64. Flood fills
+// and brush strokes move to a neighbouring cell, so most deltas are +-1 or
+// +-W (one byte); a 7,000-cell painting lands around 10 KB. `sy` counts the
+// leading entries that were SYNTHESISED (cells painted before this build,
+// whose real order was never recorded).
+function encodeOrder(list) {
+  const out = [];
+  let prev = 0;
+  for (let k = 0; k < list.length; k++) {
+    let d = list[k] - prev; prev = list[k];
+    let z = d < 0 ? (-d * 2 - 1) : d * 2;       // zigzag
+    while (z >= 128) { out.push((z & 127) | 128); z = Math.floor(z / 128); }
+    out.push(z);
+  }
+  let bin = '';
+  for (let i = 0; i < out.length; i += 8192) {
+    bin += String.fromCharCode.apply(null, out.slice(i, i + 8192));
+  }
+  return btoa(bin);
+}
+// Untrusted input: any corruption yields what decoded cleanly so far.
+function decodeOrder(b64, maxLen) {
+  const res = [];
+  let bin;
+  try { bin = atob(b64); } catch { return res; }
+  let prev = 0, z = 0, mul = 1;
+  for (let i = 0; i < bin.length && res.length < maxLen; i++) {
+    const b = bin.charCodeAt(i);
+    z += (b & 127) * mul;
+    if (b & 128) { mul *= 128; if (mul > 1e9) break; continue; }
+    const d = (z % 2) ? -((z + 1) / 2) : z / 2;
+    prev += d; z = 0; mul = 1;
+    res.push(prev);
+  }
+  return res;
+}
+// A pleasing order for paintings whose real one was never recorded: colour by
+// colour, the largest colour first, each colour rippling outward from the
+// middle of the picture (a touch of hash jitter keeps the edge organic).
+function synthOrder(cells, W, idxs) {
+  const H = cells.length / W, cx = W / 2, cy = H / 2;
+  const cnt = {};
+  for (const i of idxs) cnt[cells[i]] = (cnt[cells[i]] || 0) + 1;
+  const key = (i) => {
+    const dx = (i % W) + 0.5 - cx, dy = ((i / W) | 0) + 0.5 - cy;
+    const h = ((Math.imul(i, 2654435761) >>> 0) % 1000) / 1000;
+    return Math.hypot(dx, dy) + h * 2.2;
+  };
+  return idxs.map((i) => ({ i, c: cells[i], k: key(i) }))
+    .sort((a, b) => (cnt[b.c] - cnt[a.c]) || (a.c - b.c) || (a.k - b.k))
+    .map((e) => e.i);
 }
 
 let saveTimer = null;
@@ -761,6 +1833,7 @@ function saveNow() {
       for (let i = 0; i < G.filled.length; i++) bin += String.fromCharCode(G.filled[i]);
       localStorage.setItem('sp_prog_' + G.level.id, JSON.stringify({
         f: btoa(bin), fc: G.filledCount, pc: G.perColor, done: G.done,
+        o: encodeOrder(G.filledList), sy: G.synthN || 0,
         ts: Date.now(), sel: G.selected,
         cam: { z: G.zoom, x: G.panX, y: G.panY },
       }));
@@ -782,6 +1855,16 @@ function levelProgressSummary(level) {
   const total = level.palette.reduce((s, c) => s + c.count, 0);
   return { pct: p ? p.fc / total : 0, done: !!(p && p.done), ts: (p && p.ts) || 0 };
 }
+// Difficulty pill: a three-dot meter plus the word (no emoji).
+function tierPill(level) {
+  const t = tierFor(level);
+  const pill = el('span', 'tier');
+  const d = el('i', 'meter');
+  d.dataset.n = t === 'Easy' ? '1' : t === 'Medium' ? '2' : '3';
+  pill.appendChild(d);
+  pill.appendChild(document.createTextNode(t));
+  return pill;
+}
 function tierFor(level) {
   // Difficulty is cells AND colors: cells set how LONG a painting takes,
   // colors set how hard each decision is (more numbers = more hunting).
@@ -790,13 +1873,54 @@ function tierFor(level) {
   // genuinely easy, and the shelf should say so.
   const cells = level.palette.reduce((s, c) => s + c.count, 0);
   const score = cells * level.palette.length;
-  return score < 35000 ? '🌱 Easy' : score < 80000 ? '⭐ Medium' : '💎 Hard';
+  return score < 35000 ? 'Easy' : score < 80000 ? 'Medium' : 'Hard';
 }
 // The daily rotation is a pure function of the day number, so FUTURE days
 // are computable now — which is what lets a reminder scheduled a week out
 // name the actual painting waiting that morning.
+// Scheduled drops (catalog.json `scheduled`): a new painting released on a
+// device-local calendar date. DROP_META holds {id, name} per date for the
+// reminders; the level itself only joins LEVELS once its date has come.
+const DROP_META = {};                      // 'YYYY-MM-DD' -> { id, name }
+const NEW_DROP_DAYS = 7;                   // the "New" badge lasts this long
+function localDateStr(d) {
+  d = d || new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+// Day number of a LOCAL calendar date (UTC-midnight count of its Y-M-D), so
+// the rotation, the pin and the drop calendar all flip at local midnight.
+function localDayNumber(d) {
+  d = d || new Date();
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+}
+function dateOfDay(dayNumber) { return new Date(dayNumber * 86400000).toISOString().slice(0, 10); }
+// The painting released on that day, if it has already joined LEVELS.
+function releasedDropFor(dayNumber) {
+  const m = DROP_META[dateOfDay(dayNumber)];
+  return m && LEVELS.some((l) => l.id === m.id) ? m.id : null;
+}
+function isNewDrop(level) {
+  if (!level || !level.drop) return false;
+  const age = localDayNumber() - Math.floor(Date.parse(level.drop + 'T00:00:00Z') / 86400000);
+  return age >= 0 && age < NEW_DROP_DAYS;
+}
 function dailyLevelIdFor(dayNumber) {
-  const pool = LEVELS.filter((l) => l.cat !== 'myphotos');
+  // A drop released that day IS the daily; otherwise the rotation below.
+  const drop = releasedDropFor(dayNumber);
+  if (drop) return drop;
+  // Starters have their own shelf and are never the daily, so the rotation
+  // for everyone else is exactly what it was before they existed.
+  // Drops are excluded: they have their own day, and letting them into the
+  // pool would shift the rotation (index = day % pool.length) for everyone.
+  let pool = LEVELS.filter((l) => l.cat !== 'myphotos' && l.cat !== 'starter' && !isBridge(l) && !l.drop);
+  if (profile.imagesCompleted < NEW_PLAYER_UNTIL) {
+    // A brand-new player's first daily should be a short one (the whole
+    // catalog is 3,000-8,500 cells, ~15-60 min). The pin below still holds
+    // it for the day; they get the full rotation once past onboarding.
+    const small = pool.filter((l) => l.palette.reduce((s, c) => s + c.count, 0) <= 4000);
+    if (small.length) pool = small;
+  }
   if (!pool.length) return null;
   return pool[((dayNumber % pool.length) + pool.length) % pool.length].id;
 }
@@ -804,20 +1928,51 @@ function dailyLevelId() {
   // PINNED per day. dailyLevelIdFor indexes into the level pool, so the
   // remote catalog growing mid-session would remap today's free painting
   // out from under whoever is painting it. First computation of a given
-  // day wins and is stored; merges only affect FUTURE days.
-  const day = Math.floor(Date.now() / 86400000);
+  // day wins and is stored; merges only affect FUTURE days. One exception:
+  // a drop that arrives (live fetch) after the pin was set takes over only
+  // while the pinned painting is untouched, so nobody loses progress.
+  const day = localDayNumber();
   const key = 'sp_daily_' + day;
   try {
     const pinned = localStorage.getItem(key);
-    if (pinned && LEVELS.some((l) => l.id === pinned)) return pinned;
+    if (pinned && LEVELS.some((l) => l.id === pinned)) {
+      const drop = releasedDropFor(day);
+      if (!drop || drop === pinned) return pinned;
+      const l = LEVELS.find((x) => x.id === pinned);
+      const ps = levelProgressSummary(l);
+      if (ps.pct > 0 || ps.done) return pinned;
+      localStorage.setItem(key, drop);
+      return drop;
+    }
     const id = dailyLevelIdFor(day);
     if (id) localStorage.setItem(key, id);
     localStorage.removeItem('sp_daily_' + (day - 1));   // yesterday's pin
     return id;
   } catch { return dailyLevelIdFor(day); }
 }
+// The painting a new player should open next, only while they are still in
+// onboarding. Under NEW_PLAYER_UNTIL finished: the first untouched starter.
+// Then, until BRIDGE_UNTIL: the smallest untouched bridge_* painting, so the
+// jump from a 1,000-cell starter to the 3,000+ catalog has a middle step.
+// Null for everyone else.
+function nextStarter() {
+  const done = profile.imagesCompleted;
+  if (done >= BRIDGE_UNTIL) return null;
+  const untouched = (l) => {
+    const ps = levelProgressSummary(l);
+    return !ps.done && ps.pct === 0;
+  };
+  if (done < NEW_PLAYER_UNTIL) return LEVELS.find((l) => l.cat === 'starter' && untouched(l)) || null;
+  // Hand-ordered by how pleasant they are to paint, not by size: the
+  // greenhouse is the smallest but its 1-cell glass lines are fiddly, so it
+  // goes last. Any bridge not listed falls in after these, in catalog order.
+  const ORDER = ['bridge_bakery', 'bridge_lighthouse', 'bridge_greenhouse'];
+  const rank = (l) => { const i = ORDER.indexOf(l.id); return i < 0 ? ORDER.length : i; };
+  return LEVELS.filter((l) => isBridge(l) && untouched(l))
+    .sort((a, b) => rank(a) - rank(b))[0] || null;
+}
 const CATS = {
-  myphotos:   { label: 'My Photos',   icon: '\uD83D\uDCF7', bg: '#f2ede4' },
+  myphotos:   { label: 'My Photos',   bg: '#f2ede4' },
   // Order here IS the shelf + circle order, AND it feeds the free-set
   // allocator (buildFreeSet weights depth by shelf rank), so the top of
   // this list gets both the attention and the free paintings.
@@ -833,33 +1988,37 @@ const CATS = {
   // The cottagecore shelves lead as a block: the house, the rooms in it,
   // the farmhouse, then the plants and still lifes on its shelves. Kawaii
   // keeps its shelf but stops leading.
-  homes:      { label: 'Homes',       icon: '\uD83C\uDFE1', bg: '#f5f0e8' },
-  cats:       { label: 'Cats',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
-  interiors:  { label: 'Interiors',   icon: '\uD83D\uDECB', bg: '#f3eee8' },
-  farmhouse:  { label: 'Farmhouse',   icon: '\uD83D\uDC04', bg: '#f2efe7' },
-  botanical:  { label: 'Botanical',   icon: '\uD83C\uDF3F', bg: '#edf2ec' },
-  stilllife:  { label: 'Still Life',  icon: '\uD83C\uDFFA', bg: '#f2eee9' },
-  flowers:    { label: 'Flowers',     icon: '\uD83C\uDF38', bg: '#f6eef0' },
-  landscapes: { label: 'Landscapes',  icon: '\uD83C\uDFDE', bg: '#eef2ea' },
-  coastal:    { label: 'Coastal',     icon: '\uD83C\uDF0A', bg: '#eaf0f3' },
-  birds:      { label: 'Birds',       icon: '\uD83D\uDC26', bg: '#edf1ea' },
-  pets:       { label: 'Pets',        icon: '\uD83D\uDC31', bg: '#f4efe9' },
-  animals:    { label: 'Animals',     icon: '\uD83D\uDC3E', bg: '#f0ede6' },
-  mandalas:   { label: 'Mandalas',    icon: '\uD83E\uDEB7', bg: '#efe9f2' },
-  kawaii:     { label: 'Kawaii',      icon: '\uD83C\uDF61', bg: '#f7eef3' },
+  homes:      { label: 'Homes',       bg: '#f5f0e8' },
+  cats:       { label: 'Cats',        bg: '#f4efe9' },
+  interiors:  { label: 'Interiors',   bg: '#f3eee8' },
+  farmhouse:  { label: 'Farmhouse',   bg: '#f2efe7' },
+  botanical:  { label: 'Botanical',   bg: '#edf2ec' },
+  stilllife:  { label: 'Still Life',  bg: '#f2eee9' },
+  flowers:    { label: 'Flowers',     bg: '#f6eef0' },
+  landscapes: { label: 'Landscapes',  bg: '#eef2ea' },
+  coastal:    { label: 'Coastal',     bg: '#eaf0f3' },
+  birds:      { label: 'Birds',       bg: '#edf1ea' },
+  pets:       { label: 'Pets',        bg: '#f4efe9' },
+  animals:    { label: 'Animals',     bg: '#f0ede6' },
+  mandalas:   { label: 'Mandalas',    bg: '#efe9f2' },
+  kawaii:     { label: 'Kawaii',      bg: '#f7eef3' },
   // Seasonal shelves. Safe to declare with no paintings — buildGallery
   // filters to categories that HAVE levels, so these stay invisible until
   // the remote catalog drops art into them, then appear WITHOUT an app
   // update. Their events below are dormant on the same rule.
-  christmas:  { label: 'Christmas',   icon: '\uD83C\uDF84', bg: '#eef2ec' },
-  easter:     { label: 'Easter',      icon: '\uD83D\uDC23', bg: '#f6f0e8' },
-  mothersday: { label: "Mother's Day", icon: '\uD83D\uDC90', bg: '#f6eef2' },
-  autumn:     { label: 'Autumn',      icon: '\uD83C\uDF41', bg: '#f5efe6' },
-  zodiac:     { label: 'Zodiac',      icon: '\uD83C\uDF19', bg: '#eaeaf2' },
-  cnyzodiac:  { label: 'Chinese Zodiac', icon: '\uD83D\uDC09', bg: '#f4ebe8' },
+  christmas:  { label: 'Christmas',   bg: '#eef2ec' },
+  easter:     { label: 'Easter',      bg: '#f6f0e8' },
+  mothersday: { label: "Mother's Day", bg: '#f6eef2' },
+  autumn:     { label: 'Autumn',      bg: '#f5efe6' },
+  zodiac:     { label: 'Zodiac',      bg: '#eaeaf2' },
+  cnyzodiac:  { label: 'Chinese Zodiac', bg: '#f4ebe8' },
+  // Tiny first paintings. LAST on purpose: buildFreeSet weights shelves by
+  // their position here, so adding it anywhere earlier would reshuffle which
+  // existing paintings are free. buildGallery floats it to the top while
+  // the player is new.
+  starter:    { label: 'Quick Starts', bg: '#eef2ea' },
 
 };
-let galleryFilter = 'all';
 
 // Limited-time events: add an entry + a themed pack (cat) and the lobby
 // grows a countdown shelf + hero slide automatically while it's live.
@@ -868,40 +2027,40 @@ let galleryFilter = 'all';
 // the Lantern Festival (15 days after). The label names that year's animal,
 // so the shelf renames itself automatically.
 const EVENTS = [
-  { id: 'lny2027', label: '\uD83D\uDC10 Year of the Goat', cat: 'cnyzodiac',
+  { id: 'lny2027', label: 'Year of the Goat', cat: 'cnyzodiac',
     start: '2027-01-23', end: '2027-02-21' },   // new year Feb 6 2027
-  { id: 'lny2028', label: '\uD83D\uDC12 Year of the Monkey', cat: 'cnyzodiac',
+  { id: 'lny2028', label: 'Year of the Monkey', cat: 'cnyzodiac',
     start: '2028-01-12', end: '2028-02-10' },   // new year Jan 26 2028
-  { id: 'lny2029', label: '\uD83D\uDC13 Year of the Rooster', cat: 'cnyzodiac',
+  { id: 'lny2029', label: 'Year of the Rooster', cat: 'cnyzodiac',
     start: '2029-01-30', end: '2029-02-28' },   // new year Feb 13 2029
-  { id: 'lny2030', label: '\uD83D\uDC15 Year of the Dog', cat: 'cnyzodiac',
+  { id: 'lny2030', label: 'Year of the Dog', cat: 'cnyzodiac',
     start: '2030-01-20', end: '2030-02-18' },   // new year Feb 3 2030
   // US-calendar holidays for the 50+ audience. Short, specific events are
   // listed before the long autumn season so they win when windows overlap.
-  { id: 'xmas2026', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
+  { id: 'xmas2026', label: 'Christmas Paintings', cat: 'christmas',
     start: '2026-12-01', end: '2026-12-26' },
   // New Year: the Homes shelf is the product, so it gets its own 28-day slot
   // between Christmas and Lunar New Year (a Play event needs matching in-app
   // content for its whole run).
-  { id: 'newyear2027', label: '\uD83C\uDFE1 New Year Homes', cat: 'homes',
+  { id: 'newyear2027', label: 'New Year Homes', cat: 'homes',
     start: '2026-12-26', end: '2027-01-23' },
-  { id: 'xmas2027', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
+  { id: 'xmas2027', label: 'Christmas Paintings', cat: 'christmas',
     start: '2027-12-01', end: '2027-12-26' },
-  { id: 'xmas2028', label: '\uD83C\uDF84 Christmas Paintings', cat: 'christmas',
+  { id: 'xmas2028', label: 'Christmas Paintings', cat: 'christmas',
     start: '2028-12-01', end: '2028-12-26' },
-  { id: 'easter2027', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
+  { id: 'easter2027', label: 'Easter Paintings', cat: 'easter',
     start: '2027-03-08', end: '2027-04-04' },   // Easter Mar 28 2027; 28 days to match a Play event
-  { id: 'easter2028', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
+  { id: 'easter2028', label: 'Easter Paintings', cat: 'easter',
     start: '2028-04-02', end: '2028-04-16' },   // Easter Apr 16 2028
-  { id: 'easter2029', label: '\uD83D\uDC23 Easter Paintings', cat: 'easter',
+  { id: 'easter2029', label: 'Easter Paintings', cat: 'easter',
     start: '2029-03-18', end: '2029-04-01' },   // Easter Apr 1 2029
-  { id: 'mday2027', label: "\uD83D\uDC90 For Mother's Day", cat: 'mothersday',
+  { id: 'mday2027', label: "For Mother's Day", cat: 'mothersday',
     start: '2027-04-13', end: '2027-05-10' },   // 2nd Sunday May 9 2027; 28 days
-  { id: 'mday2028', label: "\uD83D\uDC90 For Mother's Day", cat: 'mothersday',
+  { id: 'mday2028', label: "For Mother's Day", cat: 'mothersday',
     start: '2028-05-01', end: '2028-05-15' },   // May 14 2028
-  { id: 'fall2026', label: '\uD83C\uDF41 Autumn Colors', cat: 'autumn',
+  { id: 'fall2026', label: 'Autumn Colors', cat: 'autumn',
     start: '2026-09-22', end: '2026-11-30' },
-  { id: 'fall2027', label: '\uD83C\uDF41 Autumn Colors', cat: 'autumn',
+  { id: 'fall2027', label: 'Autumn Colors', cat: 'autumn',
     start: '2027-09-22', end: '2027-11-30' },
 ];
 // ---- localization -----------------------------------------------------------
@@ -913,7 +2072,7 @@ window.DATE_LOCALE = { es: 'es', pt: 'pt-BR', de: 'de-DE', fr: 'fr-FR', it: 'it-
 function localizeLevel(l) {
   if (!l || l.nameEn) return l;
   l.nameEn = l.name;
-  l.name = tr(l.name);
+  l.name = (l.names && l.names[window.LANG]) || tr(l.name);   // drops carry their own translations
   return l;
 }
 function applyLocale() {
@@ -921,7 +2080,7 @@ function applyLocale() {
   LEVELS.forEach(localizeLevel);
   for (const k in CATS) { CATS[k].labelEn = CATS[k].label; CATS[k].label = tr(CATS[k].label); }
   EVENTS.forEach((e) => { e.label = tr(e.label); });
-  REMINDER_COPY.forEach((c) => { c.t = tr(c.t); c.b = tr(c.b); });
+  REMINDER_COPY.concat(REMINDER_DROP_COPY).forEach((c) => { c.t = tr(c.t); c.b = tr(c.b); });
 }
 applyLocale();
 
@@ -951,6 +2110,7 @@ function deleteUserLevel(id) {
   const i = LEVELS.findIndex((l) => l.id === id);
   if (i >= 0) LEVELS.splice(i, 1);
   thumbCache.clear();
+  homeInvalidate();
   Analytics.track('photo_delete', {});
   buildGallery();
 }
@@ -993,6 +2153,18 @@ function luminance(hex) {
 function ghostGray(hex) {
   return Math.round(242 - (1 - luminance(hex)) * 94);
 }
+// PAPER-WHITE unpainted cells (docs/PACKAGING_V2.md): every unfilled cell is bright paper with a
+// 7% tint of its own colour (237 to 255 per channel, never darker), a light warm hairline, and
+// ONE dark number ink. #605c68 on the darkest possible paper (237) is 5.1:1, above AA 4.5:1
+// (checked across every palette entry in the shipped catalog by pipeline/qa_white_cells.py).
+const PAPER_TINT = 0.07;
+const CELL_INK = '#605c68';
+const CELL_LINE = '#d4d0ca';          // warm light grey hairline between unpainted cells
+const CELL_SELECT = '#5f6670';        // selected colour: deep slate; white numerals 5.9:1 on it
+function paperRGB(hex) {
+  const [r, g, b] = hexRGB(hex), k = PAPER_TINT;
+  return [Math.round(255 * (1 - k) + r * k), Math.round(255 * (1 - k) + g * k), Math.round(255 * (1 - k) + b * k)];
+}
 function numberInkFor(v) {
   // Two inks because one cannot span the widened ghost range. Thresholds
   // and values are VERIFIED, not chosen: worst-case contrast across every
@@ -1025,9 +2197,23 @@ const numberScale = () => (profile.settings.bigNumbers ? 0.58 : 0.44);
 // ASMR trigger); 'drop' = the synthesized water droplet.
 const POP_FILES = ['sounds/pop_1.mp3', 'sounds/pop_2.mp3', 'sounds/pop_3.mp3', 'sounds/pop_4.mp3'];
 const PENTATONIC = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+// 'soft' theme: real CC0 recordings (docs/sound_qa/ASMR_SOUNDS.md). Mono AAC,
+// decoded once and cached; any failure falls back to the synth sounds.
+const ASMR_DIR = 'sounds/asmr/';
+const ASMR_GROUPS = {
+  tap: 8, sweep: 4, chime: 4, finale: 3,
+};
+const ASMR_NAME = {
+  tap: (n) => `tap_0${n}`, sweep: (n) => `sweep_0${n}`,
+  chime: (n) => `chime_color_0${n}`, finale: (n) => `finale_0${n}`,
+};
 const Sound = {
   ctx: null, master: null, wet: null, noiseBuf: null,
   popBufs: [], popLoading: false,
+  asmr: { tap: [], sweep: [], chime: [], finale: [], bed: null },
+  asmrStarted: false, bedLoading: false, bedSrc: null, bedGain: null, bedOn: false,
+  voices: { tap: 0, sweep: 0 }, _lastTapAt: 0, _lastSweepAt: 0, _lastChimeAt: 0,
+  _lastTap: -1, _lastSweep: -1, _chimeN: 0, _duckTimer: 0,
   combo: 0, lastTick: 0,
   ac() {
     if (!this.ctx) {
@@ -1065,6 +2251,7 @@ const Sound = {
       for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
       this.noiseBuf = nb;
       this.loadPops();
+      if (profile.settings.fillSound === 'soft') this.loadAsmr();
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
     return this.ctx;
@@ -1078,6 +2265,154 @@ const Sound = {
         .then((ab) => this.ctx.decodeAudioData(ab))
         .then((buf) => { this.popBufs[i] = buf; })
         .catch(() => {}));   // fetch failure → droplet fallback keeps playing
+  },
+  // ---- 'soft' theme (real recordings) ----
+  _decode(url) {
+    return fetch(url).then((r) => { if (!r.ok) throw new Error(url); return r.arrayBuffer(); })
+      .then((ab) => this.ctx.decodeAudioData(ab));
+  },
+  // taps, sweeps and chimes first, then the finales; the rain bed waits for
+  // the first replay. Idempotent; a failed file simply stays missing.
+  loadAsmr() {
+    if (this.asmrStarted || !this.ctx) return;
+    this.asmrStarted = true;
+    const jobs = (groups) => groups.flatMap((g) => Array.from({ length: ASMR_GROUPS[g] }, (_, k) =>
+      this._decode(ASMR_DIR + ASMR_NAME[g](k + 1) + '.m4a')
+        .then((b) => { this.asmr[g][k] = b; }).catch(() => {})));
+    Promise.all(jobs(['tap', 'sweep', 'chime'])).then(() => jobs(['finale'])).catch(() => {});
+  },
+  loadBed() {
+    if (this.bedLoading || this.asmr.bed || !this.ctx) return;
+    this.bedLoading = true;
+    this._decode(ASMR_DIR + 'bed_rain.m4a').then((b) => { this.asmr.bed = b; })
+      .catch(() => { this.bedLoading = false; });
+  },
+  softReady(group) { return this.asmr[group].some(Boolean); },
+  // one sample through the shared master + a light reverb send. Voice caps are
+  // enforced by the callers; voices[group] is released when the source ends.
+  _voice(buf, o) {
+    const ac = this.ctx, src = ac.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = o.rate || 1;
+    const g = ac.createGain();
+    g.gain.value = o.gain;
+    let tail = g;
+    if (o.pan && ac.createStereoPanner) {
+      const p = ac.createStereoPanner();
+      p.pan.value = o.pan;
+      g.connect(p); tail = p;
+    }
+    tail.connect(this.master);
+    if (o.send) { const s = ac.createGain(); s.gain.value = o.send; g.connect(s).connect(this.wet); }
+    src.connect(g);
+    if (o.group) {
+      this.voices[o.group]++;
+      src.onended = () => { this.voices[o.group] = Math.max(0, this.voices[o.group] - 1); };
+    }
+    src.start(ac.currentTime);
+    return src;
+  },
+  // no immediate repeat; weights default to 1 (tap_08, the brightest, at 0.5)
+  _pick(group, last, weights) {
+    const bufs = this.asmr[group], idx = [];
+    bufs.forEach((b, i) => { if (b) idx.push(i); });
+    if (!idx.length) return -1;
+    const pool = idx.length > 1 ? idx.filter((i) => i !== last) : idx;
+    let tot = 0;
+    for (const i of pool) tot += (weights && weights[i]) || 1;
+    let r = Math.random() * tot;
+    for (const i of pool) { r -= (weights && weights[i]) || 1; if (r <= 0) return i; }
+    return pool[pool.length - 1];
+  },
+  soft(combo, o) {
+    this.ac();
+    this.loadAsmr();
+    if (!this.softReady('tap')) { this.pop(combo); return; }   // not decoded yet: old path
+    const now = performance.now();
+    if (now - this._lastTapAt < 55 || this.voices.tap >= 6) return;
+    this._lastTapAt = now;
+    const i = this._pick('tap', this._lastTap, [1, 1, 1, 1, 1, 1, 1, 0.5]);
+    this._lastTap = i;
+    // gentle ladder: at most ~6 semitones (not the +24 pentatonic range, which
+    // turns these short samples into chirps)
+    const rate = Math.pow(2, PENTATONIC[Math.min(combo, 5)] / 12 * 0.55) * (0.97 + Math.random() * 0.06);
+    this._voice(this.asmr.tap[i], {
+      gain: (o && o.gain) || 0.9, rate, pan: (Math.random() - 0.5) * 0.5, send: 0.06, group: 'tap' });
+  },
+  // brush sweep for a flood / bucket / bomb fill. Returns true if a sample played.
+  sweep() {
+    if (!profile.settings.sound || profile.settings.fillSound !== 'soft') return false;
+    try {
+      this.ac();
+      this.loadAsmr();
+      if (!this.softReady('sweep')) return false;
+      const now = performance.now();
+      if (now - this._lastSweepAt < 250 || this.voices.sweep >= 2) return true;
+      this._lastSweepAt = now;
+      const i = this._pick('sweep', this._lastSweep);
+      this._lastSweep = i;
+      this._voice(this.asmr.sweep[i], { gain: 0.8, rate: 0.97 + Math.random() * 0.06,
+        pan: (Math.random() - 0.5) * 0.3, send: 0.1, group: 'sweep' });
+      return true;
+    } catch (e) { bufferError({ m: 'Sound.sweep: ' + e.message }); return false; }
+  },
+  // colour complete: chime_color_01 is the standard, 02..04 come in on every
+  // fifth completion in turn. Never within 400 ms of the previous chime.
+  chime() {
+    if (!this.softReady('chime')) return false;
+    const now = performance.now();
+    if (now - this._lastChimeAt < 400) return true;
+    this._lastChimeAt = now;
+    this._chimeN++;
+    let k = 0;
+    if (this._chimeN % 5 === 0) k = 1 + ((this._chimeN / 5 - 1) % 3);
+    if (!this.asmr.chime[k]) k = 0;
+    const buf = this.asmr.chime[k] || this.asmr.chime.find(Boolean);
+    this._voice(buf, { gain: 1.0, send: 0.25 });
+    return true;
+  },
+  finale() {
+    const buf = this.asmr.finale[0] || this.asmr.finale.find(Boolean);
+    if (!buf) return false;
+    this._voice(buf, { gain: 1.0, send: 0.2 });   // force-play: ignores the voice caps
+    if (this.bedOn && this.bedGain) {   // duck the rain under it, restore after 3 s
+      const t = this.ctx.currentTime;
+      this.bedGain.gain.setTargetAtTime(0.2, t, 0.3);
+      clearTimeout(this._duckTimer);
+      this._duckTimer = setTimeout(() => {
+        try { if (this.bedOn && this.bedGain) this.bedGain.gain.setTargetAtTime(0.5, this.ctx.currentTime, 0.6); } catch { /* ignore */ }
+      }, 3000);
+    }
+    return true;
+  },
+  // rain bed: replay only, soft-theme only, honours the sound setting
+  bedStart() {
+    try {
+      if (!profile.settings.sound || profile.settings.fillSound !== 'soft' || this.bedOn) return;
+      const ac = this.ac();
+      this.loadBed();
+      if (!this.asmr.bed) { setTimeout(() => { if (Replay.playing) this.bedStart(); }, 600); return; }
+      const src = ac.createBufferSource();
+      src.buffer = this.asmr.bed; src.loop = true;
+      const g = ac.createGain();
+      g.gain.value = 0.0001;
+      src.connect(g).connect(this.master);
+      const t = ac.currentTime;
+      src.start(t);
+      g.gain.setTargetAtTime(0.5, t, 1.2);
+      this.bedSrc = src; this.bedGain = g; this.bedOn = true;
+    } catch (e) { bufferError({ m: 'Sound.bedStart: ' + e.message }); }
+  },
+  bedStop() {
+    if (!this.bedOn) return;
+    this.bedOn = false;
+    clearTimeout(this._duckTimer);
+    try {
+      const src = this.bedSrc, g = this.bedGain, t = this.ctx.currentTime;
+      g.gain.setTargetAtTime(0, t, 1.5);
+      src.stop(t + 7);
+    } catch { /* ignore */ }
+    this.bedSrc = this.bedGain = null;
   },
   // real bubble-pop sample: random variation, combo raises pitch slightly
   pop(combo) {
@@ -1338,6 +2673,7 @@ const Sound = {
       const th = profile.settings.fillSound;
       if (th === 'music') Music.note(n);
       else if (th === 'bowl') { this._lastBowl = 0; this.bowl(n); }
+      else if (th === 'soft') this.soft(Math.max(0, ((n || 1) - 1) % 6), { gain: 0.5 });
       else {
         const PENT = [0, 2, 4, 7, 9];
         const idx = ((n || 1) - 1) % 15;
@@ -1346,7 +2682,7 @@ const Sound = {
       }
     } catch { /* preview must never throw */ }
   },
-  tick(n) {
+  tick(n, opts) {
     const now = performance.now();
     this.combo = now - this.lastTick < 350 ? Math.min(this.combo + 1, PENTATONIC.length - 1) : 0;
     this.lastTick = now;
@@ -1354,6 +2690,7 @@ const Sound = {
       if (profile.settings.sound) {
         const theme = profile.settings.fillSound;
         if (theme === 'music') Music.note(n || G.selected);
+        else if (theme === 'soft') this.soft(this.combo);
         else if (theme === 'bowl') this.bowl(n || G.selected);
         else if (theme === 'jackpot') this.jackpot(this.combo);
         else if (theme === 'keys') this.keys(this.combo);
@@ -1364,10 +2701,13 @@ const Sound = {
         else this.pop(this.combo);
       }
     } catch (e) { bufferError({ m: 'Sound.tick: ' + e.message }); }
-    try { if (profile.settings.haptics && navigator.vibrate) navigator.vibrate(6); } catch { /* optional */ }
+    try { if (!(opts && opts.quiet) && profile.settings.haptics && navigator.vibrate) navigator.vibrate(6); } catch { /* optional */ }
   },
   error() { this.drop(147, { gain: 0.07, dur: 0.16, noise: 0.01 }); },
   colorDone() {
+    try {
+      if (profile.settings.sound && profile.settings.fillSound === 'soft' && this.ctx && this.chime()) return;
+    } catch (e) { bufferError({ m: 'Sound.chime: ' + e.message }); }
     this.drop(587, { gain: 0.08 });
     this.drop(784, { gain: 0.08, when: 0.09 });
     this.drop(1175, { gain: 0.06, when: 0.18, dur: 0.4 });
@@ -1376,7 +2716,8 @@ const Sound = {
     // ceremony finale in the player's own sound language
     try {
       const th = profile.settings.fillSound;
-      if (th === 'music' || th === 'drop') {
+      if (th === 'soft' && profile.settings.sound && this.ctx && this.finale()) return;
+      if (th === 'music' || th === 'drop' || th === 'soft') {
         [0, 4, 7, 12].forEach((st, i) =>
           this.drop(261.63 * Math.pow(2, st / 12), { gain: 0.1, dur: 0.9, when: i * 0.13 }));
       } else if (th === 'bowl') {
@@ -1456,7 +2797,7 @@ const Music = {
 
     this.pad = { out, oscs, lfo };
     this.chordIdx = 0;
-    this.chordTimer = setInterval(() => {                   // drift I ↔ V
+    this.chordTimer = setInterval(() => {                   // drift I to V
       if (!this.pad) return;
       this.chordIdx = 1 - this.chordIdx;
       const t = Sound.ctx.currentTime;
@@ -1527,7 +2868,8 @@ const Music = {
 // ---------------------------------------------------------------- game state
 const G = {
   level: null, cells: null, filled: null,
-  filledList: [],            // indices of filled cells (twinkle sampling)
+  filledList: [],            // filled cell indices IN FILL ORDER (also twinkle sampling)
+  synthN: 0,                 // leading filledList entries whose real order is unknown
   perColor: [], filledCount: 0, totalCells: 0, done: false,
   selected: 1,
   zoom: 1, panX: 0, panY: 0, minZoom: 0.2, maxZoom: 4,
@@ -1570,9 +2912,18 @@ addEventListener('resize', () => { resizeBoard(); if (G.level) clampCamera(); })
 // ---------------------------------------------------------------- level setup
 // ---- rewarded catalog gate: the newest half of each shelf is ad-locked.
 // One rewarded video opens one painting FOR THIS SESSION (relocks on next
-// launch — or buy remove-ads once to open everything forever). The daily
-// picture and the player's own photos are always free.
-const sessionUnlocks = new Set();   // level ids — deliberately not persisted
+// launch unless the player finishes it, or buys remove-ads once to open
+// everything forever). A FINISHED painting is unlocked for good
+// (profile.finishedUnlocked, also derived from saved progress `done`, so
+// paintings finished before this build count). The daily picture and the
+// player's own photos are always free.
+const sessionUnlocks = new Set();   // level ids, this visit only
+
+// remember a finished painting as permanently open (survives a replay reset)
+function keepFinished(id) {
+  if (!id || profile.finishedUnlocked[id]) return;
+  profile.finishedUnlocked[id] = Date.now();
+}
 
 // Share of the catalog behind a rewarded video. Tune this one number.
 const LOCKED_SHARE = 0.8;
@@ -1591,7 +2942,7 @@ function hashId(s) {
   return Math.abs(h);
 }
 function buildFreeSet() {
-  const pool = LEVELS.filter((l) => l.cat !== 'myphotos');
+  const pool = LEVELS.filter((l) => l.cat !== 'myphotos' && l.cat !== 'starter' && !isBridge(l));
   const byCat = {};
   for (const l of pool) (byCat[l.cat] = byCat[l.cat] || []).push(l);
   const free = new Set();
@@ -1635,10 +2986,18 @@ function buildFreeSet() {
 function isLocked(level) {
   if (profile.removeAds) return false;
   if (level.cat === 'myphotos') return false;              // your own photos
+  if (level.cat === 'starter') return false;               // the first-session quick win
+  // Bridges are free through onboarding, and for anyone who already began one.
+  if (isBridge(level) && (profile.imagesCompleted < BRIDGE_UNTIL
+      || levelProgressSummary(level).pct > 0)) return false;
   if (sessionUnlocks.has(level.id)) return false;
   if (level.id === dailyLevelId()) return false;           // daily always free
   if (!freeSet) buildFreeSet();
-  return !freeSet.has(level.id);
+  if (freeSet.has(level.id)) return false;
+  // finished paintings stay open for good (checked last: only would-be-locked
+  // paintings pay the cheap saved-progress lookup)
+  if (profile.finishedUnlocked[level.id] || levelProgressSummary(level).done) return false;
+  return true;
 }
 
 // Badge for an ad-gated painting: green play button + "Watch". Says what
@@ -1649,13 +3008,19 @@ function svgEl(tag, attrs) {
   for (const k in attrs) n.setAttribute(k, attrs[k]);
   return n;
 }
+// Replay glyph: a counter-clockwise arrow around a play triangle
+function replayIcon(px) {
+  const svg = svgEl('svg', { viewBox: '0 0 24 24', width: px, height: px, fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '2.2', 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+  svg.appendChild(svgEl('path', { d: 'M4 12a8 8 0 1 0 2.6-5.9' }));
+  svg.appendChild(svgEl('path', { d: 'M4 4v4.5h4.5' }));
+  svg.appendChild(svgEl('path', { d: 'M10.5 9.5v5l4-2.5z', fill: 'currentColor', 'stroke-width': '1.4' }));
+  return svg;
+}
 function watchPill() {
   const pill = el('span', 'watch-pill');
-  const svg = svgEl('svg',
-    { viewBox: '0 0 24 24', width: 15, height: 15, 'aria-hidden': 'true' });
-  svg.appendChild(svgEl('circle', { cx: 12, cy: 12, r: 11, fill: '#4f9d63' }));
-  svg.appendChild(svgEl('path', { d: 'M9.7 7.3 17 12l-7.3 4.7Z', fill: '#fff' }));
-  pill.appendChild(svg);
+  pill.appendChild(icon('play-circle-fill'));
   pill.appendChild(document.createTextNode('Watch'));
   return pill;
 }
@@ -1670,9 +3035,9 @@ function applyUnlockConnectivity() {
   const offline = !navigator.onLine;
   $('unlockCopy').textContent = offline
     ? 'You’re offline right now. Reconnect to watch a short video and open this one — everything already open still paints just fine.'
-    : 'Watch a short video to paint it during this visit.';
+    : 'Watch a short video to paint it during this visit. Finish it and it’s yours to keep.';
   const btn = $('unlockWatch');
-  btn.textContent = offline ? 'No connection' : '🎬 Watch & Paint Now';
+  $('unlockWatchTxt').textContent = tr(offline ? 'No connection' : 'Watch & Paint Now');
   btn.disabled = offline;
 }
 for (const evt of ['online', 'offline']) {
@@ -1686,20 +3051,24 @@ function startUnlock(level) {
   if (!level) return;
   toast('Loading your video…');
   Ads.showRewarded('unlock', () => {
-    sessionUnlocks.add(level.id);       // this visit only — relocks next launch
-    Analytics.track('unlock_done', { id: level.id });
-    toast(tr('{name} is open — enjoy your visit 🖼️', { name: level.name }));
+    sessionUnlocks.add(level.id);       // this visit only — relocks next launch unless finished
+    // `kept` is true only for a painting the player has finished
+    Analytics.track('unlock_done', { id: level.id, kept: !!levelProgressSummary(level).done, placement: 'rewarded_unlock' });
+    toast(tr('{name} is open — enjoy your visit', { name: level.name }));
     openLevel(level, { noAd: true });   // they just watched one
   });
 }
 
 function offerUnlock(level) {
-  // Explain the trade ONCE. After that the green ▶ Watch badge on the card
+  Upsell.visit.lockedTaps++;
+  // Explain the trade ONCE. After that the green play Watch badge on the card
   // is the affordance — re-showing this sheet on every unlock would be
   // friction on 80% of the catalog. Offline still gets the sheet, because
   // there the player needs telling why nothing will happen.
   if (profile.seenUnlockExplainer && navigator.onLine) {
     pendingUnlock = level;
+    // 2nd+ locked tap of the visit: the "Go ad-free" sheet, video as its second button
+    if (Upsell.onLockedTap(level)) return;
     startUnlock(level);
     return;
   }
@@ -1721,11 +3090,12 @@ function openLevel(level, opts) {
   // straight after a rewarded video (back-to-back ads is the clearest
   // policy problem there is) and after a deliberate reset.
   if (!(opts && opts.noAd) && Ads.interstitialDue('open', level.id)) {
-    profile.levelOpens = (profile.levelOpens || 0) + 1;
     Ads.showInterstitial('open', () => openLevel(level, { noAd: true }), level.id);
     return;
   }
   profile.levelOpens = (profile.levelOpens || 0) + 1;
+  if (!profile.openedIds.includes(level.id)) profile.openedIds.push(level.id);
+  Telemetry.onOpen(level);
   G.level = level;
   G.cells = decodeCells(level.cells);
   const W = level.width, H = level.height;
@@ -1746,6 +3116,18 @@ function openLevel(level, opts) {
     G.filledList.push(i);
     G.filledCount++;
     G.perColor[G.cells[i]]++;
+  }
+  // restore the recorded fill order; cells without one (painted before the
+  // order was recorded) go first, in a synthesised order
+  {
+    const seen = new Uint8Array(G.filled.length), rec = [];
+    for (const i of saved && saved.o ? decodeOrder(saved.o, G.filled.length) : []) {
+      if (i >= 0 && i < seen.length && G.filled[i] && !seen[i]) { seen[i] = 1; rec.push(i); }
+    }
+    const rest = G.filledList.filter((i) => !seen[i]);
+    const lead = rest.length ? synthOrder(G.cells, W, rest) : [];
+    G.synthN = lead.length + Math.min(rec.length, Math.max(0, (saved && saved.sy | 0) || 0));
+    G.filledList = lead.concat(rec);
   }
 
   buildLayers();
@@ -1806,6 +3188,7 @@ function openLevel(level, opts) {
   G.inputLocked = false;
   updateToolButtons(); updateCoinUI(); updateProgressBar();
   needRender = true;
+  G.openedAt = Date.now();
   Analytics.track('level_start', { id: level.id, pct: G.filledCount / G.totalCells });
   showScreen('game');
   FTUE.start();
@@ -1825,17 +3208,16 @@ function buildLayers() {
   G.grayCanvas = makeCanvas(W, H);
   const cc = G.colorCanvas.getContext('2d'), gc = G.grayCanvas.getContext('2d');
   const rgb = palette.map((p) => hexRGB(p.hex));
-  const gray = palette.map((p) => ghostGray(p.hex));   // same math as grayFor()
-  // number ink per palette entry — the darker ghost cells need darker ink
-  G.numberInk = gray.map((v) => numberInkFor(v));
+  const paper = palette.map((p) => paperRGB(p.hex));   // unfilled cells: paper white + faint own-colour tint
+  G.numberInk = null;                                   // one ink for every cell (CELL_INK)
   const cimg = cc.createImageData(W, H), gimg = gc.createImageData(W, H);
   const cd = cimg.data, gd = gimg.data;
   for (let i = 0; i < G.cells.length; i++) {
     const n = G.cells[i];
     if (!n) continue;
-    const o = i * 4, [r, g, b] = rgb[n - 1], v = gray[n - 1];
+    const o = i * 4, [r, g, b] = rgb[n - 1], pp = paper[n - 1];
     cd[o] = r; cd[o + 1] = g; cd[o + 2] = b; cd[o + 3] = 255;
-    gd[o] = v; gd[o + 1] = v; gd[o + 2] = v; gd[o + 3] = 255;
+    gd[o] = pp[0]; gd[o + 1] = pp[1]; gd[o + 2] = pp[2]; gd[o + 3] = 255;
   }
   cc.putImageData(cimg, 0, 0);
   gc.putImageData(gimg, 0, 0);
@@ -1860,7 +3242,8 @@ function buildLayers() {
   const gsc = gs.getContext('2d');
   const gsimg = gsc.createImageData(W, H);
   const gsd = gsimg.data;
-  const tone = palette.map((p) => Math.round(88 + luminance(p.hex) * 152));
+  // far view matches the paper-white cells (was 88..240 mid-grey); still a faint B&W image of the art
+  const tone = palette.map((p) => Math.round(196 + luminance(p.hex) * 58));
   for (let i = 0; i < G.cells.length; i++) {
     const n = G.cells[i];
     if (!n) continue;
@@ -1891,13 +3274,14 @@ function loadLevelArt(level) {
   const img = new Image();
   if (level.remote) img.crossOrigin = 'anonymous';
   img.onload = () => {
+    Telemetry.artLoaded(level, true);
     if (G.level && G.level.id === level.id) applyRevealStyle();
     // upgrade any waiting promo thumbs IN PLACE — no gallery rebuild, so
     // the hero carousel never resets mid-animation
     document.querySelectorAll(`canvas[data-art-pending="${level.id}"]`)
       .forEach((cv) => drawPromoThumb(cv, level));
   };
-  img.onerror = () => artImages.set(level.id, null);   // shimmer fallback
+  img.onerror = () => { artImages.set(level.id, null); Telemetry.artLoaded(level, false); };   // shimmer fallback
   img.src = level.art;
   artImages.set(level.id, img);
 }
@@ -1906,11 +3290,15 @@ function loadLevelArt(level) {
 // panel) show the REAL painting when the reveal style is 'painting' — the
 // artwork is the product for this audience. Unfinished shelf cards keep the
 // quantized B&W progress-map mechanic ("my color spreads over the photo").
-function drawPromoThumb(cv, level) {
+// `size` = backing-store width for surfaces drawn large (hero banner, full-screen
+// view, share image): the 360 default is only crisp up to ~130 css px on a 2.75x phone.
+// Remembered on the canvas so the late-art upgrade redraws at the same size.
+function drawPromoThumb(cv, level, size) {
+  if (size) cv.dataset.artSize = size;
   if (profile.settings.revealStyle === 'painting' && level.art) {
     const img = artImages.get(level.id);
     if (img && img.complete && img.naturalWidth) {
-      const S = 360;                    // crisp at hero size on 2-3x screens
+      const S = Math.min(+cv.dataset.artSize || 360, img.naturalWidth);   // never upscale past the source
       cv.width = S;
       cv.height = Math.max(1, Math.round(S * level.height / level.width));
       const c = cv.getContext('2d');
@@ -2069,7 +3457,9 @@ function updateSwatch(n) {
   const wasDone = b.classList.contains('done');
   const done = G.perColor[n] >= p.count;
   b.classList.toggle('done', done);
-  b.querySelector('.core').textContent = done ? '✓' : p.n;
+  const core = b.querySelector('.core');
+  if (done) { if (!core.firstElementChild) core.replaceChildren(icon('check')); }
+  else core.textContent = p.n;
   const lb = b.querySelector('.left');
   if (lb) lb.textContent = tr('{n} left', { n: p.count - G.perColor[n] });
   if (done && !wasDone) {
@@ -2106,11 +3496,17 @@ function fillCell(i, opts = {}) {
   G.filledCount++;
   const n = G.cells[i];
   G.perColor[n]++;
+  Telemetry.per && Telemetry.per.cells++;
+  Telemetry.onFill();
   const W = G.level.width, x = (i % W) * CP, y = ((i / W) | 0) * CP;
   G.revealCanvas.getContext('2d').drawImage(G.artCanvas, x, y, CP, CP, x, y, CP, CP);
   G.fx.push({ kind: 'pop', i, t0: performance.now() + (opts.delay || 0) });
   needRender = true;
   if (!opts.quiet) Sound.tick(n);
+  if (!profile.firstFillAt) {      // activation: the very first cell ever painted
+    profile.firstFillAt = Date.now();
+    Analytics.track('first_fill', { id: G.level && G.level.id });
+  }
   if (!opts.batch) {   // flood fills batch the UI refresh (rippleFill)
     updateSwatch(n);
     updateProgressBar();
@@ -2128,7 +3524,8 @@ function fillCell(i, opts = {}) {
 function eraseCell(i) {
   if (i < 0 || i >= G.cells.length || !G.filled[i]) return false;
   G.filled[i] = 0;
-  G.filledList.splice(G.filledList.indexOf(i), 1);
+  const li = G.filledList.indexOf(i);
+  if (li >= 0) { G.filledList.splice(li, 1); if (li < G.synthN) G.synthN--; }
   G.filledCount--;
   const n = G.cells[i];
   G.perColor[n]--;
@@ -2151,7 +3548,7 @@ const FTUE = {
     this.active = true; this.step = 1; this.fills = 0;
     $('ftue').classList.add('on');
     $('ftueHand').style.display = '';
-    this.say(tr('Tap the dark cells numbered {n} to paint them 🖌️', { n: G.selected }));
+    this.say(tr('Tap the dark cells numbered {n} to paint them', { n: G.selected }));
     Analytics.track('ftue_start', {});
   },
   say(msg) { $('ftueMsg').textContent = msg; },
@@ -2160,11 +3557,11 @@ const FTUE = {
     this.fills++;
     if (this.step === 1 && this.fills >= 3) {
       this.step = 2;
-      this.say('Nice! Now drag your finger across cells to paint fast 🖌️');
+      this.say('Nice! Now drag your finger across cells to paint fast');
     } else if (this.step === 2 && this.fills >= 12) {
       this.step = 3;
       $('ftueHand').style.display = 'none';
-      this.say('Pinch to zoom in · drag to move around 🔍');
+      this.say('Pinch to zoom in · drag to move around');
       setTimeout(() => this.end(), 4000);
     }
   },
@@ -2221,7 +3618,7 @@ function rippleFill(indices, origin) {
   const ox = origin % W, oy = (origin / W) | 0;
   indices.sort((a, b) =>
     (Math.hypot(a % W - ox, ((a / W) | 0) - oy)) - (Math.hypot(b % W - ox, ((b / W) | 0) - oy)));
-  Sound.whoosh();
+  if (!Sound.sweep()) Sound.whoosh();
   indices.forEach((i, k) => fillCell(i, {
     quiet: true, batch: true, delay: Math.min(k * 9, 600),
     suppressAdvance: k < indices.length - 1,
@@ -2246,7 +3643,7 @@ function updateToolButtons() {
     const btn = $(id);
     const badge = btn.querySelector('.badge, .lock');
     if (!unlocked) {
-      badge.className = 'lock'; badge.textContent = '🔒';
+      badge.className = 'lock'; badge.replaceChildren(icon('lock-simple-fill'));
       btn.classList.add('dim');
     } else {
       badge.className = 'badge'; badge.textContent = b[key];
@@ -2259,11 +3656,11 @@ function updateToolButtons() {
 function armTool(key) {
   const ic = profile.imagesCompleted;
   if (key === 'bomb' && ic < UNLOCKS.bomb && profile.boosters.bomb === 0) {
-    toast(tr('Paint {n} more picture(s) to unlock THE BOMB 💣 — or grab one with a video 🎬', { n: UNLOCKS.bomb - ic }));
+    toast(tr('Paint {n} more picture(s) to unlock THE BOMB — or grab one with a video', { n: UNLOCKS.bomb - ic }));
     openStore(); return;
   }
   if (key === 'brush' && ic < UNLOCKS.brush && profile.boosters.brush === 0) {
-    toast(tr('Paint {n} more picture(s) to unlock the Brush 🖌️ — or grab one with a video 🎬', { n: UNLOCKS.brush - ic }));
+    toast(tr('Paint {n} more picture(s) to unlock the Brush — or grab one with a video', { n: UNLOCKS.brush - ic }));
     openStore(); return;
   }
   if (key !== 'eraser' && profile.boosters[key] === 0) { openStore(); return; }
@@ -2294,7 +3691,7 @@ function useHint() {
   });
 }
 function useBucketAt(i) {
-  if (!G.cells[i] || G.filled[i]) { toast('Tap a numbered cell to fill its region 🪣'); return; }
+  if (!G.cells[i] || G.filled[i]) { toast('Tap a numbered cell to fill its region'); return; }
   profile.boosters.bucket--;
   Analytics.track('booster_used', { kind: 'bucket' });
   G.armed = null;
@@ -2526,15 +3923,16 @@ function onLevelComplete() {
   FTUE.end();
   Analytics.track('level_complete', { id: G.level.id, cells: G.totalCells });
   profile.imagesCompleted++;
+  keepFinished(G.level.id);
   // Did this painting COMPLETE its shelf? Computed now (while this level's
   // progress record is being written) and shown after the win panel closes,
   // so the trophy never fights the confetti for attention.
   _pendingSetAward = checkSetComplete(G.level);
   profile.coins += COIN_REWARD;
-  let msg = `+${COIN_REWARD} 🪙 earned`;
-  if (profile.imagesCompleted === UNLOCKS.bomb) { profile.boosters.bomb += 2; msg += ' · 💣 Bomb unlocked!'; }
-  if (profile.imagesCompleted === UNLOCKS.brush) { profile.boosters.brush += 2; msg += ' · 🖌️ Brush unlocked!'; }
-  $('winReward').textContent = msg;
+  let msg = tr('+{n} earned', { n: COIN_REWARD });
+  if (profile.imagesCompleted === UNLOCKS.bomb) { profile.boosters.bomb += 2; msg += ' · Bomb unlocked!'; }
+  if (profile.imagesCompleted === UNLOCKS.brush) { profile.boosters.brush += 2; msg += ' · Brush unlocked!'; }
+  $('winReward').replaceChildren(coinImg(), document.createTextNode(' ' + msg));
   updateCoinUI(); saveNow();
 
   const { width: W, height: H } = G.level;
@@ -2632,6 +4030,8 @@ function render(now) {
      artStyle() === 'shimmer');
   if (!needRender && !animating) return;
   needRender = false;
+  Telemetry.drawn(now || performance.now());
+  Telemetry.frameDrawn();
   if (G.replay) stepReplay(G.replay.perFrame);
 
   const { width: W, height: H } = G.level;
@@ -2670,7 +4070,7 @@ function render(now) {
   const y1 = clamp(Math.ceil((vh - G.panY) / G.zoom / CP), 0, H - 1);
 
   if (px >= 5 && previewAlpha === 0) {
-    ctx.strokeStyle = 'rgba(0,0,0,.07)';
+    ctx.strokeStyle = CELL_LINE;
     ctx.lineWidth = 1 / G.zoom;
     ctx.beginPath();
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
@@ -2684,7 +4084,7 @@ function render(now) {
   let anySelectedVisible = false;
   if (previewAlpha < 1) {
     ctx.globalAlpha = 1 - previewAlpha;
-    ctx.fillStyle = '#8f8f96';
+    ctx.fillStyle = CELL_SELECT;
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const i = y * W + x;
       if (G.cells[i] === G.selected && !G.filled[i]) {
@@ -2702,8 +4102,7 @@ function render(now) {
       const i = y * W + x;
       const n = G.cells[i];
       if (!n || G.filled[i]) continue;
-      ctx.fillStyle = n === G.selected ? '#fff'
-        : (G.numberInk ? G.numberInk[n - 1] : '#7a7a82');
+      ctx.fillStyle = n === G.selected ? '#fff' : CELL_INK;
       ctx.fillText(n, (x + 0.5) * CP, (y + 0.54) * CP);
     }
   }
@@ -2755,11 +4154,11 @@ function drawLoupe(now) {
     const n = G.cells[i];
     if (!n || G.filled[i]) continue;
     if (n === G.selected) {
-      ctx.fillStyle = '#8f8f96';
+      ctx.fillStyle = CELL_SELECT;
       ctx.fillRect(x * CP, y * CP, CP, CP);
       ctx.fillStyle = '#fff';
     } else {
-      ctx.fillStyle = G.numberInk ? G.numberInk[n - 1] : '#7a7a82';
+      ctx.fillStyle = CELL_INK;
     }
     ctx.fillText(n, (x + 0.5) * CP, (y + 0.54) * CP);
   }
@@ -2948,6 +4347,10 @@ function drawConfetti() {
 // without touching the history we are already being popped out of.
 let _navFromPop = false;
 function showScreen(name) {
+  if (name !== 'gallery' && HG.ready && $('gallery').classList.contains('active')) {
+    homeState = { top: HG.scroll.scrollTop, chip: homeChip };   // display:none drops scrollTop; put it back on return
+    saveHomeState(); homeReportDepth();
+  }
   document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
   $(name).classList.add('active');
   // Android's back button must leave a painting, not the app. The lobby is
@@ -2964,6 +4367,7 @@ function showScreen(name) {
       history.pushState({ screen: name }, '');        // one entry, not one per hop
     }
   }
+  Telemetry.screen(name);
   if (name === 'gallery') { buildGallery(); Music.stop(); }
   else if (name === 'wall') { buildWall(); Music.stop(); }
   else if (name === 'search') {
@@ -2974,153 +4378,417 @@ function showScreen(name) {
   }
   else if (name === 'game') Music.start();
 }
+// ---------------------------------------------------------------- Home: one grid of every painting
+// Spec docs/HOME_GRID_DESIGN_V2.md (option C). The lobby (hero, daily gift, category circles)
+// sits above ONE virtual grid: a small pool of square picture cards recycled over fixed
+// geometry, so 260+ paintings cost ~20 DOM cards. Cards show the 384 px WebP thumbnail of the
+// finished painting (pipeline/make_thumbs.py); the full art loads only when a painting opens.
+const HOME_PAD = 12, HOME_GAP = 8, HOME_OVER = 2;
+const HOME_CHIPS_H = 56, HOME_BREAK_H = 92, HOME_BREAK_FIRST = 2, HOME_BREAK_EVERY = 4, HOME_BREAK_MAX = 4;
+const HOME_SEASONAL = ['christmas', 'easter', 'mothersday', 'autumn', 'cnyzodiac'];
+const HOME_DEAL_START = { kawaii: 1, zodiac: 2, seasonalOff: 3 };   // round a category joins the "All" deal
+let homeChip = 'all';
+let homeOrder = {};            // chip -> [ids]: order frozen for the visit
+let homeState = null;          // { top, chip } saved when a painting opens
+let homeFocusId = null;        // a tapped reminder's painting: first in All and in the hero
+try {                          // an Android process kill during a painting returns to the same place
+  const s = JSON.parse(sessionStorage.getItem('sp_home') || 'null');
+  if (s && Date.now() - s.ts < 30 * 60000) { homeState = { top: s.top, chip: s.chip }; homeChip = s.chip || 'all'; homeOrder = s.order || {}; }
+} catch { /* storage blocked */ }
+function saveHomeState() {
+  try { sessionStorage.setItem('sp_home', JSON.stringify({ ts: Date.now(), top: homeState && homeState.top, chip: homeChip, order: homeOrder })); } catch { /* ignore */ }
+}
+// 384 px card thumbnail; falls back to the full art (remote paintings without a thumbBase)
+function thumbOf(l) {
+  if (l.thumb) return l.thumb;
+  if (!l.art) return null;
+  const m = /^art\/([^/]+)\.jpg$/.exec(l.art);
+  return m ? 'art/t/' + m[1] + '.webp' : l.art;
+}
+function domColorOf(l) { return l._dom || (l._dom = l.palette.reduce((m, c) => (c.count > m.count ? c : m)).hex); }
+
+const HG = {
+  ready: false, cols: 2, card: 0, rowH: 0, top: 0, items: [], pool: [], bound: new Map(),
+  breaks: [], breakEls: [], sum: new Map(), daily: null, ev: null, raf: 0,
+  maxRow: 0, viewedChips: new Set(), enterAt: 0, firstShown: false, shownChip: null,
+};
+const hgSum = (l) => { let s = HG.sum.get(l.id); if (!s) HG.sum.set(l.id, s = levelProgressSummary(l)); return s; };
+const hgScore = (l) => l.palette.reduce((s, c) => s + c.count, 0) * l.palette.length;
+
+// Within one category: in progress (latest first), untouched (open before Watch, easiest first), finished last.
+function homeCatOrder(list) {
+  const e = list.map((l) => ({ l, s: hgSum(l) }));
+  const rank = (x) => (x.s.done ? 2 : x.s.pct > 0 ? 0 : 1);
+  e.sort((a, b) => rank(a) - rank(b) || b.s.ts - a.s.ts
+    || (isLocked(a.l) ? 1 : 0) - (isLocked(b.l) ? 1 : 0) || hgScore(a.l) - hgScore(b.l));
+  return e.map((x) => x.l);
+}
+// "All": a reminder's painting, in progress, today's painting, onboarding, new drops, the live
+// event, everything else dealt one per category per round, finished paintings last.
+function homeAllOrder() {
+  const out = [], seen = new Set();
+  const push = (l) => { if (l && !seen.has(l.id)) { seen.add(l.id); out.push(l); } };
+  const untouched = (l) => { const s = hgSum(l); return !s.done && s.pct === 0; };
+  const focus = homeFocusId && LEVELS.find((l) => l.id === homeFocusId);
+  if (focus) push(focus);
+  LEVELS.filter((l) => { const s = hgSum(l); return !s.done && s.pct > 0; }).sort((a, b) => hgSum(b).ts - hgSum(a).ts).forEach(push);
+  const d = HG.daily && LEVELS.find((l) => l.id === HG.daily);
+  if (d && !hgSum(d).done) push(d);
+  if (profile.imagesCompleted < NEW_PLAYER_UNTIL) LEVELS.filter((l) => l.cat === 'starter' && untouched(l)).forEach(push);
+  else if (profile.imagesCompleted < BRIDGE_UNTIL) LEVELS.filter((l) => isBridge(l) && untouched(l)).forEach(push);
+  LEVELS.filter((l) => isNewDrop(l) && untouched(l)).forEach(push);
+  const ev = HG.ev;
+  if (ev) homeCatOrder(LEVELS.filter((l) => l.cat === ev.cat && !hgSum(l).done)).forEach(push);
+  const queues = Object.keys(CATS).filter((c) => c !== 'myphotos').map((cat) => {
+    const start = cat === 'starter' ? 99 : HOME_SEASONAL.includes(cat) && !(ev && ev.cat === cat) ? HOME_DEAL_START.seasonalOff : (HOME_DEAL_START[cat] || 0);
+    return { start, q: homeCatOrder(LEVELS.filter((l) => l.cat === cat && !seen.has(l.id) && !hgSum(l).done)) };
+  });
+  for (let round = 0, left = true; left; round++) {
+    left = false;
+    for (const c of queues) {
+      if (!c.q.length) continue;
+      left = true;
+      if (round >= c.start || queues.every((o) => !o.q.length || o.start > round)) push(c.q.shift());
+    }
+  }
+  LEVELS.filter((l) => hgSum(l).done).sort((a, b) => hgSum(b).ts - hgSum(a).ts).forEach(push);
+  LEVELS.forEach(push);
+  return out;
+}
+function homeItemsFor(chip) {
+  let ids = homeOrder[chip];
+  if (!ids) {
+    if (chip === 'myphotos') ids = ['+create'].concat(homeCatOrder(LEVELS.filter((l) => l.cat === 'myphotos')).map((l) => l.id));
+    else if (chip === 'all') ids = homeAllOrder().map((l) => l.id);
+    else ids = homeCatOrder(LEVELS.filter((l) => l.cat === chip)).map((l) => l.id);
+    homeOrder[chip] = ids;
+  }
+  const byId = new Map(LEVELS.map((l) => [l.id, l]));
+  return ids.map((id) => (id === '+create' ? { create: true } : byId.get(id) ? { l: byId.get(id) } : null)).filter(Boolean);
+}
+function homeInvalidate() { homeOrder = {}; try { sessionStorage.removeItem('sp_home'); } catch { /* ignore */ } }
+
+function homeCols() {
+  const w = $('homeScroll').clientWidth || innerWidth;
+  return w >= 840 ? 4 : w >= 600 ? 3 : 2;
+}
+const homeAnchor = () => Math.max(0, HG.grid.offsetTop - HOME_CHIPS_H - 8);
+const homeBreaksBefore = (row) => (HG.breaks.length ? Math.min(HG.breaks.length, Math.max(0, Math.floor((row - HOME_BREAK_FIRST) / HOME_BREAK_EVERY) + 1)) : 0);
+const homeRowY = (row) => row * HG.rowH + homeBreaksBefore(row) * (HOME_BREAK_H + HOME_GAP);
+const homeRowAt = (y) => { let r = Math.max(0, Math.floor(y / HG.rowH)); while (r > 0 && homeRowY(r) > y) r--; return r; };
+const homeRows = () => Math.ceil(HG.items.length / HG.cols);
+
+function homeCollections() {
+  if (homeChip !== 'all') return [];
+  const out = [], ev = HG.ev;
+  const add = (cat, label, sub) => {
+    const ls = LEVELS.filter((l) => l.cat === cat && thumbOf(l));
+    if (ls.length >= 3 && !out.some((o) => o.cat === cat)) out.push({ cat, label, sub: sub || tr('{n} paintings', { n: ls.length }), arts: ls.slice(0, 3) });
+  };
+  if (ev) add(ev.cat, ev.label, tr('Ends in {n} days', { n: eventDaysLeft(ev) }));
+  ['homes', 'cats', 'interiors', 'farmhouse', 'coastal'].forEach((c) => add(c, CATS[c].label));
+  return out.slice(0, HOME_BREAK_MAX);
+}
+function homeBuildBreaks() {
+  for (const n of HG.breakEls) n.remove();
+  HG.breakEls = []; HG.breaks = homeCollections();
+  HG.breaks.forEach((c, i) => {
+    const b = el('button', 'hg-break');
+    b.setAttribute('aria-label', c.label + ', ' + c.sub);
+    const fan = el('span', 'fan');
+    for (const l of c.arts) { const im = new Image(); im.alt = ''; im.decoding = 'async'; im.src = thumbOf(l); fan.appendChild(im); }
+    const tx = el('span', 'tx');
+    tx.append(el('span', 'ov', 'Collection'), el('b', '', c.label), el('span', 'sb', c.sub));
+    const go = el('span', 'go'); go.appendChild(icon('caret-left'));
+    b.append(fan, tx, go);
+    b.addEventListener('click', () => { Analytics.track('home_collection_tap', { cat: c.cat, pos: i }); setHomeChip(c.cat, 'banner'); });
+    HG.grid.appendChild(b); HG.breakEls.push(b);
+  });
+}
+
+function homeMakeCard() {
+  const b = el('button', 'hg-card');
+  b.setAttribute('role', 'listitem'); b.hidden = true;
+  const im = new Image(); im.alt = ''; im.decoding = 'async'; im.draggable = false;
+  im.addEventListener('load', () => { if (im.getAttribute('src')) im.classList.add('on'); });
+  im.addEventListener('error', () => { const fb = im.dataset.fb; if (fb) { im.dataset.fb = ''; im.src = fb; } });
+  const tag = el('span', 'hg-tag'), watch = el('span', 'hg-watch'), prog = el('span', 'hg-prog'), done = el('span', 'hg-done');
+  watch.append(el('i'), document.createTextNode('Watch'));
+  const ring = svgEl('svg', { viewBox: '0 0 20 20' });
+  ring.append(svgEl('circle', { class: 'tr', cx: 10, cy: 10, r: 7 }), svgEl('circle', { class: 'fi', cx: 10, cy: 10, r: 7, 'stroke-dasharray': 44 }));
+  const pct = el('span');
+  prog.append(ring, pct);
+  done.appendChild(icon('check'));
+  const del = el('span', 'hg-del'); del.setAttribute('role', 'button'); del.setAttribute('aria-label', 'Delete'); del.appendChild(icon('x'));
+  del.addEventListener('click', (e) => { e.stopPropagation(); const it = HG.items[b._.idx]; if (it && it.l) deleteUserLevel(it.l.id); });
+  b.append(im, tag, watch, prog, done, del);
+  b._ = { im, tag, watch, prog, done, del, pct, ring: ring.lastChild, cv: null, idx: -1 };
+  b.addEventListener('click', () => homeOpenCard(b));
+  HG.grid.appendChild(b);
+  return b;
+}
+function homeStateOf(l) { const s = hgSum(l); return s.done ? 'done' : s.pct > 0 ? 'progress' : isLocked(l) ? 'locked' : 'open'; }
+function homePlace(b, idx) {
+  b.style.transform = `translate3d(${(idx % HG.cols) * (HG.card + HOME_GAP)}px,${homeRowY(Math.floor(idx / HG.cols))}px,0)`;
+}
+function homeBind(b, idx) {
+  const it = HG.items[idx], d = b._;
+  d.idx = idx; HG.bound.set(idx, b); homePlace(b, idx); b.hidden = false;
+  b.setAttribute('aria-setsize', HG.items.length); b.setAttribute('aria-posinset', idx + 1);
+  d.im.classList.remove('on'); d.im.removeAttribute('src'); d.im.dataset.fb = '';
+  d.tag.hidden = d.watch.hidden = d.prog.hidden = d.done.hidden = d.del.hidden = true;
+  if (d.cv) d.cv.style.display = 'none';
+  d.im.style.display = '';
+  const extra = b.querySelector(':scope > .hg-cr');
+  if (extra) extra.remove();
+  if (it.create) {
+    b.className = 'hg-card create'; b.style.backgroundColor = '';
+    d.im.style.display = 'none';
+    const cr = el('span', 'hg-cr'); cr.style.display = 'contents';
+    cr.append(icon('camera', 'xl'), el('span', '', 'New from photo'));
+    b.appendChild(cr);
+    b.setAttribute('aria-label', tr('New from photo'));
+    b.removeAttribute('data-state');
+    return;
+  }
+  const l = it.l, s = hgSum(l), st = homeStateOf(l);
+  b.className = 'hg-card'; b.dataset.id = l.id; b.dataset.state = st;
+  const pctN = Math.max(1, Math.round(s.pct * 100));
+  b.setAttribute('aria-label', st === 'done' ? tr('{name}, finished', { name: l.name })
+    : st === 'progress' ? tr('{name}, {n}% painted', { name: l.name, n: pctN })
+    : st === 'locked' ? tr('{name}, watch a video to paint', { name: l.name }) : l.name);
+  if (st !== 'done') {
+    if (l.id === HG.daily) { d.tag.hidden = false; d.tag.className = 'hg-tag today'; d.tag.textContent = tr('Today'); }
+    else if (isNewDrop(l)) { d.tag.hidden = false; d.tag.className = 'hg-tag'; d.tag.textContent = tr('New'); }
+    else if (HG.ev && HG.ev.cat === l.cat && homeChip === 'all') { d.tag.hidden = false; d.tag.className = 'hg-tag event'; d.tag.textContent = CATS[l.cat].label; }
+  }
+  if (st === 'locked') d.watch.hidden = false;
+  if (st === 'progress') { d.prog.hidden = false; d.pct.textContent = pctN + '%'; d.ring.setAttribute('stroke-dashoffset', (44 * (1 - s.pct)).toFixed(1)); }
+  if (st === 'done') d.done.hidden = false;
+  if (l.cat === 'myphotos') d.del.hidden = false;
+  const src = thumbOf(l);
+  if (src) {
+    // the card sits on the painting's dominant colour until the picture decodes: colour, never grey boxes
+    b.style.backgroundColor = domColorOf(l);
+    if (l.art && src !== l.art) d.im.dataset.fb = l.art;
+    d.im.src = src;
+  } else {                                   // your own photo: drawn from its cells, in colour
+    b.style.backgroundColor = '';
+    d.im.style.display = 'none';
+    if (!d.cv) { d.cv = document.createElement('canvas'); b.insertBefore(d.cv, d.im); }
+    d.cv.width = l.width; d.cv.height = l.height; d.cv.style.display = '';
+    drawThumb(d.cv, l, true);
+  }
+}
+function homeLayout() {
+  const w = HG.grid.clientWidth; if (!w) return false;
+  HG.cols = homeCols();
+  HG.card = (w - HOME_GAP * (HG.cols - 1)) / HG.cols; HG.rowH = HG.card + HOME_GAP; HG.top = HG.grid.offsetTop;
+  const rows = homeRows();
+  while (HG.breaks.length && HOME_BREAK_FIRST + (HG.breaks.length - 1) * HOME_BREAK_EVERY >= rows) { HG.breaks.pop(); HG.breakEls.pop().remove(); }
+  HG.grid.style.height = Math.max(0, homeRowY(rows - 1) + HG.rowH - HOME_GAP) + 'px';
+  HG.breakEls.forEach((n, i) => { n.style.transform = `translate3d(0,${homeRowY(HOME_BREAK_FIRST + i * HOME_BREAK_EVERY) - HOME_BREAK_H - HOME_GAP}px,0)`; });
+  const need = (Math.ceil(HG.scroll.clientHeight / HG.rowH) + 1 + HOME_OVER * 2) * HG.cols;
+  while (HG.pool.length < need) HG.pool.push(homeMakeCard());
+  for (const b of HG.pool) { b.style.width = b.style.height = HG.card + 'px'; }
+  for (const [idx, b] of HG.bound) homePlace(b, idx);
+  return true;
+}
+function homeUpdate() {
+  if (!HG.rowH) return;
+  const st = HG.scroll.scrollTop, vh = HG.scroll.clientHeight, rows = homeRows(), n = HG.items.length;
+  const stuck = st >= homeAnchor() - 1 && st > 0;
+  if (stuck !== HG.chips.classList.contains('stuck')) {
+    HG.chips.classList.toggle('stuck', stuck);
+    if (stuck) HG.chips.removeAttribute('inert'); else HG.chips.setAttribute('inert', '');
+  }
+  if (!n) return;
+  const r0 = Math.max(0, homeRowAt(st - HG.top) - HOME_OVER);
+  const r1 = Math.min(rows - 1, homeRowAt(st + vh - HG.top) + HOME_OVER);
+  const i0 = r0 * HG.cols, i1 = Math.min(n - 1, r1 * HG.cols + HG.cols - 1);
+  const free = [];
+  for (const [idx, b] of HG.bound) if (idx < i0 || idx > i1) { HG.bound.delete(idx); b._.idx = -1; free.push(b); }
+  for (const b of HG.pool) if (b._.idx === -1 && !free.includes(b)) free.push(b);
+  for (let i = i0; i <= i1; i++) if (!HG.bound.has(i)) { const b = free.pop(); if (!b) break; homeBind(b, i); }
+  for (const b of free) b.hidden = true;
+  const seen = Math.min(rows - 1, homeRowAt(st + vh - HG.top));
+  if (seen > HG.maxRow) HG.maxRow = seen;
+  if (!HG.viewedChips.has(homeChip) && st + vh - HG.top > HG.rowH * 0.5) {
+    HG.viewedChips.add(homeChip);
+    let whole = 0;
+    if (!HG.firstShown) { HG.firstShown = true; for (const [idx, b] of HG.bound) if (HG.grid.offsetTop + homeRowY(Math.floor(idx / HG.cols)) + HG.card <= vh && !b.hidden) whole++; }
+    Analytics.track('home_grid_view', { chip: homeChip, items: n, layout: 'c', cols: HG.cols, cards_first_screen: whole || undefined });
+  }
+}
+function homeReportDepth() {
+  if (!HG.ready || !HG.shownChip || !HG.enterAt) return;
+  Analytics.track('home_grid_depth', { chip: HG.shownChip, max_row: HG.maxRow, rows: homeRows(), ms: Date.now() - HG.enterAt });
+  HG.enterAt = 0;
+}
+function homeOnScroll() { if (!HG.raf) HG.raf = requestAnimationFrame(() => { HG.raf = 0; homeUpdate(); }); }
+function homeMount() {
+  if (HG.ready) return;
+  HG.scroll = $('homeScroll'); HG.chips = $('homeChips');
+  const host = $('shelves');
+  HG.grid = el('div', 'hg-grid'); HG.grid.setAttribute('role', 'list'); HG.grid.setAttribute('aria-label', 'Paintings');
+  HG.end = el('div', 'hg-end', 'New paintings arrive every week');
+  host.append(HG.grid, HG.end);
+  HG.chips.setAttribute('inert', '');
+  HG.scroll.addEventListener('scroll', homeOnScroll, { passive: true });
+  if (typeof ResizeObserver !== 'undefined') {
+    let lw = 0, lh = 0;
+    new ResizeObserver(() => {
+      const w = HG.scroll.clientWidth, h = HG.scroll.clientHeight;
+      if (!w || (w === lw && h === lh)) return;
+      lw = w; lh = h;
+      if (HG.items.length || HG.ready) { homeReset(); }
+    }).observe(HG.scroll);
+  }
+  HG.ready = true;
+}
+// rebuild items for the current chip and rebind every card (scroll position untouched)
+function homeReset() {
+  for (const [, b] of HG.bound) { b._.idx = -1; b.hidden = true; }
+  HG.bound.clear();
+  HG.items = homeItemsFor(homeChip);
+  homeBuildBreaks();
+  if (homeLayout()) homeUpdate();
+}
+function homeShow() {
+  HG.sum.clear(); HG.daily = dailyLevelId(); HG.ev = activeEvent();
+  HG.shownChip = homeChip; HG.maxRow = 0; HG.enterAt = Date.now();
+  homeReset();
+}
+function homeScrollTo(top) { HG.scroll.scrollTop = top; homeUpdate(); }
+
+function buildHomeChips() {
+  const box = $('homeChips');
+  box.replaceChildren();
+  const ev = activeEvent();
+  const cats = Object.keys(CATS).filter((c) => c !== 'myphotos' && LEVELS.some((l) => l.cat === c));
+  if (ev && !cats.includes(ev.cat)) cats.unshift(ev.cat);
+  else if (ev) { cats.splice(cats.indexOf(ev.cat), 1); cats.unshift(ev.cat); }
+  // new players: the tiny Quick Starts chip leads (above a live event too); afterwards it goes last
+  const sh = cats.indexOf('starter');
+  if (sh >= 0) {
+    cats.splice(sh, 1);
+    if (profile.imagesCompleted < NEW_PLAYER_UNTIL) cats.unshift('starter'); else cats.push('starter');
+  }
+  const list = ['all', ...cats, 'myphotos'];
+  for (const c of list) {
+    const b = el('button', 'hg-chip');
+    b.dataset.cat = c;
+    b.appendChild(document.createTextNode(c === 'all' ? tr('All') : CATS[c].label));
+    if (ev && c === ev.cat) b.appendChild(el('i', 'dot'));
+    b.setAttribute('aria-pressed', c === homeChip ? 'true' : 'false');
+    b.classList.toggle('on', c === homeChip);
+    b.addEventListener('click', () => setHomeChip(c, 'chip'));
+    box.appendChild(b);
+  }
+  for (const n of $('catCircles').children) n.classList.toggle('on', n.dataset.cat === homeChip);
+}
+function setHomeChip(id, source) {
+  if (!HG.ready) return;
+  const anchor = homeAnchor();
+  if (id === homeChip && (source === 'chip' || source === 'circle')) {
+    if (id === 'all' && source === 'chip') { delete homeOrder.all; HG.sum.clear(); HG.daily = dailyLevelId(); homeReset(); }
+    if (HG.scroll.scrollTop > anchor || source === 'circle') homeScrollTo(anchor);
+    return;
+  }
+  const from = homeChip;
+  homeReportDepth();
+  homeChip = id;
+  for (const n of $('homeChips').children) {
+    const on = n.dataset.cat === id;
+    n.classList.toggle('on', on); n.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on && n.scrollIntoView) n.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+  for (const n of $('catCircles').children) n.classList.toggle('on', n.dataset.cat === id);
+  HG.shownChip = id; HG.maxRow = 0; HG.enterAt = Date.now();
+  homeReset();
+  const a2 = homeAnchor();
+  if (source !== 'chip' || HG.scroll.scrollTop > a2) homeScrollTo(a2);   // the grid starts right under the chips
+  Analytics.track('home_chip', { chip: id, from, source, items: HG.items.length });
+  saveHomeState();
+}
+
+function homeOpenCard(b) {
+  const it = HG.items[b._.idx];
+  if (!it) return;
+  if (it.create) {
+    if (userLevelCount() >= MAX_USER_LEVELS) { toast(tr('Photo shelf is full ({n}) — delete one to make room', { n: MAX_USER_LEVELS })); return; }
+    $('photoFile').click();
+    return;
+  }
+  const l = it.l, st = b.dataset.state || homeStateOf(l);
+  Analytics.track('home_card_open', {
+    id: l.id, cat: l.cat, pos: b._.idx, row: Math.floor(b._.idx / HG.cols), chip: homeChip,
+    state: st, locked: st === 'locked',
+  });
+  openWithTransition(l, b);
+}
+// the card changed (progress, finish): rebind just that one
+function homeRefreshCard(id) {
+  if (!HG.ready) return;
+  HG.sum.delete(id);
+  for (const [idx, b] of HG.bound) if (HG.items[idx] && HG.items[idx].l && HG.items[idx].l.id === id) homeBind(b, idx);
+}
+
+// The remove-ads button (markup + look: ADFREE BUTTON block in index.html)
+function syncAdFreeBtn() {
+  const b = $('btnAdFree');
+  if (b) b.hidden = !IAP_ENABLED || !!profile.removeAds;
+}
+function wireAdFreeBtn() {
+  $('btnAdFree').addEventListener('click', () => { Analytics.track('ads_btn_tap', { look: 'a' }); Upsell.open('chip'); });
+}
+
 function buildGallery() {
   $('galleryCoinCount').textContent = profile.coins;
+  syncAdFreeBtn();
+  const keep = HG.ready ? HG.scroll.scrollTop : 0;
+  HG.sum.clear();
   buildHero();
   buildGiftStrip();
   buildCatCircles();
-
-  const shelves = $('shelves');
-  shelves.replaceChildren();
-  const ev = activeEvent();
-  const cats = Object.keys(CATS).filter((c) =>
-    c === 'myphotos' || LEVELS.some((l) => l.cat === c));
-  // My Photos lives at the BOTTOM of the page — the shipped catalog leads,
-  // and the circles row ends with a nav icon that jumps down to it
-  const mp = cats.indexOf('myphotos');
-  if (mp >= 0) { cats.splice(mp, 1); cats.push('myphotos'); }
-  if (ev && !cats.includes(ev.cat)) cats.unshift(ev.cat);
-  else if (ev) { cats.splice(cats.indexOf(ev.cat), 1); cats.unshift(ev.cat); }
-  for (const cat of cats) {
-    const entries = LEVELS
-      .filter((l) => l.cat === cat)
-      .map((l) => ({ l, s: levelProgressSummary(l) }));
-    entries.sort((a, b) => {
-      const rank = (e) => (e.s.done ? 2 : e.s.pct > 0 ? 0 : 1);
-      // among untouched paintings: free ones lead, and within the free
-      // run the shelf climbs easiest-first — a new player's first row
-      // reads as an on-ramp, not a wall
-      const sc = (e) => e.l.palette.reduce((s, c) => s + c.count, 0) * e.l.palette.length;
-      return rank(a) - rank(b) || b.s.ts - a.s.ts
-        || (isLocked(a.l) ? 1 : 0) - (isLocked(b.l) ? 1 : 0)
-        || sc(a) - sc(b);
-    });
-    const isEvent = ev && cat === ev.cat;
-    const meta = CATS[cat] || { icon: '\uD83C\uDF89', label: ev ? ev.label : cat, bg: '#fff3e2' };
-    const sec = el('section', 'shelf' + (isEvent ? ' event' : ''));
-    sec.id = 'shelf-' + cat;
-    const head = el('div', 'shelf-head');
-    // Icon in its own fixed-width box rather than inline in the text. Emoji
-    // advance widths differ per glyph, so "🏡 Homes" and "🛋 Interiors" as
-    // flowing strings start their LABELS at different x — visible as ragged
-    // headings all the way down the lobby. Two boxes, two clean columns.
-    if (isEvent) {
-      head.appendChild(el('span', '', ev.label));
-    } else {
-      const h = el('span', 'shelf-title');
-      h.appendChild(el('i', 'ri', meta.icon));
-      h.appendChild(el('span', '', meta.label));
-      head.appendChild(h);
-    }
-    // no count here on purpose — a number caps the sense of how much there
-    // is and discourages scrolling; let the shelf just keep going
-    if (isEvent) head.appendChild(el('span', 'event-count', tr('Ends in {n}d', { n: eventDaysLeft(ev) })));
-    sec.appendChild(head);
-    const row = el('div', 'shelf-row');
-    const populate = () => {
-      if (row.dataset.built) return;
-      row.dataset.built = '1';
-      if (cat === 'myphotos') {
-        const cc = el('button', 'scard create-card');
-        cc.appendChild(el('div', 'big', '\uD83D\uDCF8'));
-        cc.appendChild(el('div', 'nm', 'New from photo'));
-        cc.addEventListener('click', () => {
-          if (userLevelCount() >= MAX_USER_LEVELS) {
-            toast(tr('Photo shelf is full ({n}) — delete one to make room', { n: MAX_USER_LEVELS }));
-            return;
-          }
-          $('photoFile').click();
-        });
-        row.appendChild(cc);
-      }
-      for (const { l: level, s: ps } of entries) {
-        const { pct, done } = ps;
-        const card = el('button', 'scard' + (done ? ' done-card' : ''));
-        card.dataset.lid = level.id;
-        card.appendChild(el('span', 'tier', tierFor(level)));
-        if (isLocked(level)) card.appendChild(watchPill());
-        const cv = makeCanvas(level.width, level.height);
-        if (done) drawPromoThumb(cv, level);
-        else drawThumb(cv, level, false);
-        const wrap2 = el('div', 'thumbwrap');
-        wrap2.style.background = (CATS[cat] || meta).bg;
-        wrap2.appendChild(cv);
-        card.appendChild(wrap2);
-        card.appendChild(el('div', 'nm', done ? '\u2713 ' + level.name : level.name));
-        if (!done && pct > 0) {
-          const bar = el('div', 'bar');
-          const fill = el('i');
-          fill.style.width = `${Math.max(2, pct * 100)}%`;
-          bar.appendChild(fill);
-          card.appendChild(bar);
-        }
-        if (cat === 'myphotos') {
-          const db = el('button', 'del', '\u00D7');
-          db.addEventListener('click', (ev) => { ev.stopPropagation(); deleteUserLevel(level.id); });
-          card.appendChild(db);
-        }
-        card.addEventListener('click', () => openWithTransition(level, card));
-        row.appendChild(card);
-      }
-    };
-    row.style.minHeight = '168px';
-    if (shelves.children.length < 2 || !shelfObserver) {
-      populate();                       // above the fold (or no IO support)
-    } else {
-      row._populate = populate;
-      shelfObserver.observe(row);
-    }
-    sec.appendChild(row);
-    shelves.appendChild(sec);
-  }
-}
-
-let shelfObserver = null;
-if ('IntersectionObserver' in window) {
-  shelfObserver = new IntersectionObserver((ents) => {
-    for (const e of ents) {
-      if (e.isIntersecting && e.target._populate) {
-        e.target._populate();
-        shelfObserver.unobserve(e.target);
-      }
-    }
-  }, { rootMargin: '400px 0px' });
+  buildHomeChips();
+  homeMount();
+  const restore = homeState; homeState = null;
+  if (restore && restore.chip && restore.chip !== homeChip && (restore.chip === 'all' || CATS[restore.chip])) { homeChip = restore.chip; buildHomeChips(); }
+  homeShow();
+  if (restore && typeof restore.top === 'number') homeScrollTo(restore.top);
+  else if (keep) homeScrollTo(keep);
 }
 
 // ---- shared-element transition: the card art grows into the painting
 function openWithTransition(level, cardEl) {
-  const cv = cardEl && cardEl.querySelector('canvas');
+  if (level.art && !isLocked(level)) loadLevelArt(level);   // the full art starts now; cards only hold the thumbnail
+  const cv = cardEl && (cardEl.querySelector('img.on') || cardEl.querySelector('canvas'));
   if (REDUCED_MOTION || !cv) { openLevel(level); return; }
   try {
+    const isImg = cv.tagName === 'IMG';
     const r = cv.getBoundingClientRect();
-    const ghost = makeCanvas(cv.width, cv.height);
-    ghost.getContext('2d').drawImage(cv, 0, 0);
+    let ghost;
+    if (isImg) { ghost = new Image(); ghost.src = cv.currentSrc || cv.src; }
+    else { ghost = makeCanvas(cv.width, cv.height); ghost.getContext('2d').drawImage(cv, 0, 0); }
     const dark = !!profile.settings.dark;
     ghost.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;` +
       `width:${r.width}px;height:${r.height}px;z-index:99;pointer-events:none;` +
-      'image-rendering:pixelated;object-fit:contain;' +
+      (isImg ? 'border-radius:18px;' : 'image-rendering:pixelated;') + 'object-fit:cover;' +
       'transition:all .38s cubic-bezier(.3,.8,.3,1);';
     const veil = el('div');
     veil.style.cssText = 'position:fixed;inset:0;z-index:98;opacity:0;' +
       `pointer-events:none;transition:opacity .34s;background:${dark ? '#141519' : '#fff'};`;
     document.body.append(veil, ghost);
+    const ratio = isImg ? 1 : cv.height / cv.width;
     requestAnimationFrame(() => {
       const tw = Math.min(vw * 0.78, 330);
-      const th = tw * (cv.height / cv.width);
+      const th = tw * ratio;
       ghost.style.left = `${(vw - tw) / 2}px`;
       ghost.style.top = `${vh * 0.4 - th / 2}px`;
       ghost.style.width = `${tw}px`;
       ghost.style.height = `${th}px`;
+      if (isImg) ghost.style.borderRadius = '0';
       veil.style.opacity = '1';
     });
     setTimeout(() => openLevel(level), 300);
@@ -3132,14 +4800,6 @@ function openWithTransition(level, cardEl) {
     }, 430);
     setTimeout(() => { ghost.remove(); veil.remove(); }, 800);
   } catch { openLevel(level); }
-}
-
-function jumpToShelf(cat) {
-  const sec = document.getElementById('shelf-' + cat);
-  const sh = $('shelves');
-  if (!sec || !sh) return;
-  const top = sh.scrollTop + sec.getBoundingClientRect().top - sh.getBoundingClientRect().top - 4;
-  animateScroll(sh, top);
 }
 
 // own rAF scroll animation: scrollTo({behavior:'smooth'}) is unreliable
@@ -3164,6 +4824,16 @@ const STREAK_REWARDS = [5, 6, 7, 8, 9, 10, 12];   // day 1..7+, capped
 function streakRewardFor(count) {
   return STREAK_REWARDS[Math.min(Math.max(count, 1) - 1, STREAK_REWARDS.length - 1)];
 }
+// One missed day in any 7 keeps the streak (a "rest day"); two in a row, or a second one inside
+// the same 7 days, restarts it. docs/RETENTION_PLAN.md build 18 item 2.
+function giftStreakState(today) {
+  const last = profile.lastGiftDay | 0;
+  const gap = last ? today - last : 99;
+  const missed = last + 1;
+  const restOk = !profile.restDay || missed - profile.restDay >= 7;
+  const alive = gap <= 1 || (gap === 2 && restOk);
+  return { last, gap, alive, restPending: gap === 2 && restOk };
+}
 function buildGiftStrip() {
   let strip = $('giftStrip');
   if (!strip) {
@@ -3173,45 +4843,86 @@ function buildGiftStrip() {
   strip.replaceChildren();
   const today = Math.floor(Date.now() / 86400000);
   const claimed = profile.lastGiftDay === today;
-  const alive = profile.lastGiftDay === today || profile.lastGiftDay === today - 1;
+  const st = giftStreakState(today);
+  const alive = st.alive;
   const streak = alive ? (profile.streakCount || 0) : 0;
-  const nextReward = streakRewardFor(claimed ? streak + 1 : streak + 1);
+  const nextReward = streakRewardFor(streak + 1);
+  const restShown = alive && !!profile.restDay && today - profile.restDay < 7;
+  const restJustUsed = claimed && profile.restDay === today - 1;
 
-  strip.appendChild(el('span', '', '\uD83C\uDF81'));
+  { const g = el('span', 'giftic'); g.appendChild(icon('gift-fill')); strip.appendChild(g); }
   const grow = el('span', 'grow');
-  grow.appendChild(el('span', '',
-    claimed ? 'Back tomorrow to keep it! ' : 'Daily gift ready '));
-  if (streak > 1) grow.appendChild(el('span', 'fire', tr('🔥 {n}-day streak', { n: streak })));
+  grow.appendChild(el('span', '', claimed ? 'See you tomorrow' : 'Daily gift ready'));
+  if (restJustUsed) grow.appendChild(el('span', 'fire rest', 'Rest day used, streak kept'));
+  else if (streak > 1) {
+    const fire = el('span', 'fire');
+    fire.appendChild(icon('flame'));
+    fire.appendChild(document.createTextNode(tr('{n}-day streak', { n: streak })));
+    grow.appendChild(fire);
+  }
   strip.appendChild(grow);
 
-  // trailing-7-days calendar dots, streak-filled up to the last claim
+  // trailing-7-days calendar dots, streak-filled up to the last claim; the rest day is a leaf
   const dots = el('span', 'dots');
   const anchor = claimed ? today : profile.lastGiftDay;
+  const span = Math.min(streak + (restShown ? 1 : 0), 7);
   for (let d = 6; d >= 0; d--) {
     const day = today - d;
-    const on = alive && day <= anchor && day > anchor - Math.min(streak, 7);
-    dots.appendChild(el('i', on ? 'on' : ''));
+    const inSpan = alive && day <= anchor && day > anchor - span;
+    const isRest = restShown && day === profile.restDay && inSpan;
+    dots.appendChild(el('i', isRest ? 'rest' : inSpan ? 'on' : ''));
   }
   strip.appendChild(dots);
 
-  const btn = el('button', '', claimed ? '\u2713' : `+${nextReward} \uD83E\uDE99`);
+  const btn = el('button');
+  if (claimed) btn.appendChild(icon('check'));
+  else { btn.appendChild(document.createTextNode(`+${nextReward} `)); btn.appendChild(coinImg()); }
   btn.disabled = claimed;
   btn.addEventListener('click', () => {
     if (profile.lastGiftDay === today) return;
-    profile.streakCount = profile.lastGiftDay === today - 1 ? (profile.streakCount || 0) + 1 : 1;
+    const g = giftStreakState(today);
+    let restUsed = false;
+    if (g.gap === 1) profile.streakCount = (profile.streakCount || 0) + 1;
+    else if (g.alive && g.restPending) { profile.streakCount = (profile.streakCount || 0) + 1; profile.restDay = g.last + 1; restUsed = true; }
+    else profile.streakCount = 1;
     profile.lastGiftDay = today;
     const reward = streakRewardFor(profile.streakCount);
     profile.coins += reward;
     updateCoinUI(); saveSoon();
-    Analytics.track('gift_claim', { streak: profile.streakCount, reward });
+    Analytics.track('gift_claim', { streak: profile.streakCount, reward, rest_used: restUsed });
     Sound.colorDone();
-    toast(`+${reward} \uD83E\uDE99 ${profile.streakCount > 1 ? tr('🔥 {n}-day streak!', { n: profile.streakCount }) : tr('See you tomorrow!')}`);
+    {
+      const msg = document.createDocumentFragment();
+      msg.appendChild(document.createTextNode(`+${reward} `));
+      msg.appendChild(coinImg());
+      msg.appendChild(document.createTextNode(' ' + (restUsed ? tr('Rest day used, streak kept')
+        : profile.streakCount > 1 ? tr('{n}-day streak!', { n: profile.streakCount }) : tr('See you tomorrow!'))));
+      toast(msg);
+    }
     buildGiftStrip();
   });
   strip.appendChild(btn);
 }
 
-// circular category quick-nav (image-first, jumps to the shelf)
+// Small painted circle for a shelf: the same art as its category circle,
+// rendered once per shelf and reused as an <img> (no emoji, no new art).
+function catDot(cat, px) {
+  const d = el('i', 'cdot');
+  d.style.width = d.style.height = px + 'px';
+  d.style.background = (CATS[cat] && CATS[cat].bg) || 'var(--chipbg)';
+  const sample = LEVELS.find((l) => l.cat === cat && thumbOf(l));
+  if (sample) { const im = new Image(); im.alt = ''; im.decoding = 'async'; im.src = thumbOf(sample); d.appendChild(im); }
+  return d;
+}
+// painting name, with a Phosphor tick in front once it is finished
+function levelName(level, done) {
+  const nm = el('div', 'nm');
+  if (done) nm.appendChild(icon('check', 'tick'));
+  nm.appendChild(document.createTextNode(level.name));
+  return nm;
+}
+
+// circular category quick-nav: a tap selects that category and brings the grid to the top
 function buildCatCircles() {
   let rowEl = $('catCircles');
   if (!rowEl) {
@@ -3221,28 +4932,27 @@ function buildCatCircles() {
   rowEl.replaceChildren();
   for (const cat of Object.keys(CATS).filter((c) =>
       c !== 'myphotos' && LEVELS.some((l) => l.cat === c))) {
-    const sample = LEVELS.find((l) => l.cat === cat);
+    const sample = LEVELS.find((l) => l.cat === cat && thumbOf(l)) || LEVELS.find((l) => l.cat === cat);
     const btn = el('button', 'ccirc');
+    btn.dataset.cat = cat;
     const cir = el('div', 'cir');
     cir.style.background = CATS[cat].bg;
-    const cv = makeCanvas(sample.width, sample.height);
-    drawPromoThumb(cv, sample);
-    cir.appendChild(cv);
+    if (thumbOf(sample)) { const im = new Image(); im.alt = ''; im.decoding = 'async'; im.src = thumbOf(sample); cir.appendChild(im); }
+    else { const cv = makeCanvas(sample.width, sample.height); drawThumb(cv, sample, true); cir.appendChild(cv); }
     btn.appendChild(cir);
     btn.appendChild(el('div', 'lbl', CATS[cat].label));
-    btn.addEventListener('click', () => jumpToShelf(cat));
+    btn.addEventListener('click', () => setHomeChip(cat, 'circle'));
     rowEl.appendChild(btn);
   }
-  // trailing nav circle: jumps down to the My Photos shelf at the bottom
+  // trailing nav circle: the player's own photos
   const pbtn = el('button', 'ccirc');
+  pbtn.dataset.cat = 'myphotos';
   const pcir = el('div', 'cir');
   pcir.style.background = 'var(--chipbg)';
-  const glyph = el('span', '', '📸');
-  glyph.style.fontSize = '26px';
-  pcir.appendChild(glyph);
+  pcir.appendChild(icon('camera', 'xl'));
   pbtn.appendChild(pcir);
   pbtn.appendChild(el('div', 'lbl', 'My Photos'));
-  pbtn.addEventListener('click', () => jumpToShelf('myphotos'));
+  pbtn.addEventListener('click', () => setHomeChip('myphotos', 'circle'));
   rowEl.appendChild(pbtn);
 }
 
@@ -3262,10 +4972,10 @@ function buildHero() {
   if (ev0) {
     const evLvls = LEVELS.filter((l) => l.cat === ev0.cat);
     slides.push({
-      cls: 'hero-pack', label: '\u23F3 LIMITED EVENT', name: ev0.label,
+      kind: 'event', cls: 'hero-pack', label: 'LIMITED EVENT', ico: 'clock', name: ev0.label,
       sub: tr('A limited collection — ends in {n} days', { n: eventDaysLeft(ev0) }),
       go: 'Play now', arts: evLvls.slice(0, 3).length >= 2 ? evLvls.slice(0, 3) : [evLvls[0]],
-      onTap: () => jumpToShelf(ev0.cat),
+      onTap: () => setHomeChip(ev0.cat, 'hero'),
     });
   }
 
@@ -3273,9 +4983,10 @@ function buildHero() {
   const started = summaries.filter((e) => !e.s.done && e.s.pct > 0);
   started.sort((a, b) => b.s.ts - a.s.ts);
   const resume = started[0];
+  let resumeSlide = null;
   if (resume) {
-    slides.push({
-      cls: 'hero-continue', label: 'CONTINUE PAINTING', name: resume.l.name,
+    slides.push(resumeSlide = {
+      kind: 'continue', cls: 'hero-continue', label: 'CONTINUE PAINTING', name: resume.l.name,
       sub: tr('{n}% painted', { n: Math.max(1, Math.round(resume.s.pct * 100)) }),
       go: 'Resume', arts: [resume.l],
       onTap: () => openLevel(resume.l),
@@ -3287,9 +4998,10 @@ function buildHero() {
   if (daily) {
     const ds = levelProgressSummary(daily);
     slides.push({
-      cls: 'hero-daily', label: "\u2B50 TODAY'S PICTURE", name: daily.name,
-      sub: 'A new picture every day',
-      go: ds.done ? '\u2713 Done' : ds.pct > 0 ? 'Resume' : 'Play',
+      kind: 'today', cls: 'hero-daily', label: daily.drop ? 'NEW TODAY' : "TODAY'S PICTURE",
+      name: daily.name,
+      sub: daily.drop ? 'Fresh from the studio today' : 'New paintings keep arriving',
+      go: ds.done ? 'Done' : ds.pct > 0 ? 'Resume' : 'Play', goIco: ds.done ? 'check' : null,
       arts: [daily], onTap: () => openLevel(daily),
     });
   }
@@ -3298,7 +5010,7 @@ function buildHero() {
   const almost = [...started].sort((a, b) => b.s.pct - a.s.pct)[0];
   if (almost && (!resume || almost.l.id !== resume.l.id) && almost.s.pct >= 0.3) {
     slides.push({
-      cls: 'hero-continue', label: '\uD83C\uDFC1 SO CLOSE!', name: almost.l.name,
+      kind: 'almost', cls: 'hero-continue', label: 'SO CLOSE!', name: almost.l.name,
       sub: tr('{n}% — nearly finished', { n: Math.round(almost.s.pct * 100) }),
       go: 'Finish it', arts: [almost.l],
       onTap: () => openLevel(almost.l),
@@ -3314,7 +5026,7 @@ function buildHero() {
   // winning odd days — a cottage icon that opens onto an Aries banner is
   // the same mismatch the shelf order was reordered to fix. They stay in
   // the library; they just do not get to be the shop window.
-  const OFF_BRAND_HERO = ['myphotos', 'zodiac', 'cnyzodiac', 'kawaii'];
+  const OFF_BRAND_HERO = ['myphotos', 'zodiac', 'cnyzodiac', 'kawaii', 'starter'];
   const featurable = Object.keys(CATS).filter((c) =>
     !OFF_BRAND_HERO.includes(c) && LEVELS.filter((l) => l.cat === c).length >= 3);
   if (featurable.length) {
@@ -3330,26 +5042,26 @@ function buildHero() {
       : featurable[day % featurable.length];
     const fl = LEVELS.filter((l) => l.cat === featuredCat);
     slides.push({
-      cls: 'hero-pack',
-      label: `${CATS[featuredCat].icon} ${tr('FEATURED COLLECTION')}`,
+      kind: 'featured', cls: 'hero-pack',
+      label: tr('FEATURED COLLECTION'),
       name: CATS[featuredCat].label,
       sub: 'A collection to lose yourself in', go: 'Explore',
       arts: [fl[1], fl[0], fl[2]].filter(Boolean),
-      onTap: () => jumpToShelf(featuredCat),
+      onTap: () => setHomeChip(featuredCat, 'hero'),
     });
   }
 
   // 5. Category spotlight, rotating daily through the OTHER categories
   const others = Object.keys(CATS).filter((c) =>
-    c !== featuredCat && c !== 'myphotos' && LEVELS.some((l) => l.cat === c));
+    c !== featuredCat && c !== 'myphotos' && c !== 'starter' && LEVELS.some((l) => l.cat === c));
   if (others.length) {
     const cat = others[Math.floor(Date.now() / 86400000) % others.length];
     const catLvls = LEVELS.filter((l) => l.cat === cat);
     slides.push({
-      cls: 'hero-daily', label: `${CATS[cat].icon} ${tr('{cat} SHELF', { cat: CATS[cat].label.toUpperCase() })}`,
+      kind: 'spotlight', cls: 'hero-daily', label: tr('{cat} SHELF', { cat: CATS[cat].label.toUpperCase() }),
       name: CATS[cat].label,
       sub: 'Something quiet to paint',
-      go: 'Browse', arts: catLvls.slice(0, 3), onTap: () => jumpToShelf(cat),
+      go: 'Browse', arts: catLvls.slice(0, 3), onTap: () => setHomeChip(cat, 'hero'),
     });
   }
 
@@ -3362,12 +5074,36 @@ function buildHero() {
   if (fresh.length) {
     const pick = fresh[Math.floor(Date.now() / 86400000 * 7) % fresh.length];
     slides.push({
-      cls: 'hero-pack', label: '\ud83c\udfa8 START SOMETHING NEW', name: pick.l.name,
+      kind: 'fresh', cls: 'hero-pack', label: 'START SOMETHING NEW', name: pick.l.name,
       sub: 'Untouched and waiting for color', go: 'Start',
       arts: [pick.l], onTap: () => openLevel(pick.l),
     });
   }
 
+  // New player: steer the very first tap into a tiny starter painting. It
+  // leads the carousel (after Continue, if they already have a painting open).
+  const st = nextStarter();
+  if (st) {
+    const first = profile.imagesCompleted === 0 && !resume;
+    slides.splice(first || !resumeSlide ? 0 : slides.indexOf(resumeSlide) + 1, 0, {
+      kind: first ? 'first' : 'starter', cls: 'hero-pack',
+      label: first ? tr('YOUR FIRST PAINTING') : tr('QUICK PAINTING'),
+      name: st.name,
+      sub: 'Small and quick \u2014 finished in minutes', go: 'Start',
+      arts: [st], onTap: () => openLevel(st),
+    });
+  }
+
+  // a tapped reminder lands here with its painting first
+  const fl = homeFocusId && LEVELS.find((l) => l.id === homeFocusId);
+  if (fl && !levelProgressSummary(fl).done) {
+    for (let i = slides.length - 1; i >= 0; i--) if (slides[i].arts.length === 1 && slides[i].arts[0].id === fl.id) slides.splice(i, 1);
+    slides.unshift({
+      kind: 'today', cls: 'hero-daily', label: fl.drop ? 'NEW TODAY' : "TODAY'S PICTURE", name: fl.name,
+      sub: fl.drop ? 'Fresh from the studio today' : 'New paintings keep arriving',
+      go: 'Play', arts: [fl], onTap: () => openLevel(fl),
+    });
+  }
   if (!slides.length) return;
 
   const car = el('div'); car.id = 'heroCar';
@@ -3377,19 +5113,32 @@ function buildHero() {
     // full-bleed art: 1\u20133 paintings split the banner width and cover their
     // share, so the slide is filled edge to edge at any viewport size
     const bg = el('div', 'hero-bg');
+    // one painting fills the banner (full art, loaded for the first two slides only); two or
+    // three share it (384 px thumbnails). Paintings with no art (own photos) are drawn from cells.
     for (const lv of sl.arts.slice(0, 3)) {
-      const c = makeCanvas(lv.width, lv.height);
-      drawPromoThumb(c, lv);
-      bg.appendChild(c);
+      const t = thumbOf(lv);
+      if (!t) { const c = makeCanvas(lv.width, lv.height); drawThumb(c, lv, true); bg.appendChild(c); continue; }
+      const im = new Image(); im.alt = ''; im.decoding = 'async';
+      im.dataset.src = sl.arts.length === 1 ? (lv.art || t) : t;
+      bg.appendChild(im);
     }
     sbtn.appendChild(bg);
     const info = el('div', 'hero-info');
-    info.appendChild(el('div', 'hero-label', sl.label));
+    const lab = el('div', 'hero-label');
+    if (sl.ico) lab.appendChild(icon(sl.ico));
+    lab.appendChild(document.createTextNode(sl.label));
+    info.appendChild(lab);
     info.appendChild(el('div', 'hero-name', sl.name));
     info.appendChild(el('div', 'hero-sub', sl.sub));
-    info.appendChild(el('div', 'hero-go', sl.go));
+    const go = el('div', 'hero-go');
+    if (sl.goIco) go.appendChild(icon(sl.goIco));
+    go.appendChild(document.createTextNode(sl.go));
+    info.appendChild(go);
     sbtn.appendChild(info);
-    sbtn.addEventListener('click', sl.onTap);
+    sbtn.addEventListener('click', () => {
+      Analytics.track('home_hero_tap', { slide: sl.kind, pos: slides.indexOf(sl) });
+      sl.onTap();
+    });
     track.appendChild(sbtn);
   }
   car.appendChild(track);
@@ -3398,8 +5147,10 @@ function buildHero() {
   car.appendChild(dots);
   wrap.appendChild(car);
 
+  const hydrate = (i) => track.children[i % slides.length].querySelectorAll('img[data-src]').forEach((im) => { im.src = im.dataset.src; im.removeAttribute('data-src'); });
   const setIdx = (i) => {
     heroIdx = i % slides.length;
+    hydrate(heroIdx); hydrate(heroIdx + 1);
     track.style.transform = `translateX(-${heroIdx * 100}%)`;
     [...dots.children].forEach((d, k) => d.classList.toggle('on', k === heroIdx));
   };
@@ -3516,10 +5267,12 @@ function runSearch(q) {
     for (const cat of Object.keys(CATS)) {
       const n = LEVELS.filter((l) => l.cat === cat).length;
       if (!n) continue;
-      const c = el('button', 'scat-chip', `${CATS[cat].icon} ${CATS[cat].label}`);
+      const c = el('button', 'scat-chip');
+      c.appendChild(catDot(cat, 24));
+      c.appendChild(document.createTextNode(CATS[cat].label));
       c.addEventListener('click', () => {
         showScreen('gallery');
-        setTimeout(() => jumpToShelf(cat), 60);
+        setHomeChip(cat, 'search');
       });
       chips.appendChild(c);
     }
@@ -3531,7 +5284,7 @@ function runSearch(q) {
   if (!hits.length) {
     const empty = el('div');
     empty.id = 'searchEmpty';
-    empty.appendChild(el('div', 'big', '🔍'));
+    { const big = el('div', 'big'); big.appendChild(icon('magnifying-glass')); empty.appendChild(big); }
     empty.appendChild(el('p', 'about-p', tr('No paintings match “{q}”.', { q: q.trim() })));
     empty.appendChild(el('p', 'about-p', 'Try a colour, a place, or a season.'));
     body.appendChild(empty);
@@ -3542,7 +5295,8 @@ function runSearch(q) {
     for (const level of hits) {
       const s = levelProgressSummary(level);
       const card = el('button', 'scard' + (s.done ? ' done-card' : ''));
-      card.appendChild(el('span', 'tier', tierFor(level)));
+      card.appendChild(tierPill(level));
+      if (isNewDrop(level)) card.appendChild(el('span', 'newtag', 'New'));
       if (isLocked(level)) card.appendChild(watchPill());
       const cv = makeCanvas(level.width, level.height);
       if (s.done) drawPromoThumb(cv, level); else drawThumb(cv, level, false);
@@ -3550,7 +5304,7 @@ function runSearch(q) {
       wrap.style.background = (CATS[level.cat] || {}).bg || 'transparent';
       wrap.appendChild(cv);
       card.appendChild(wrap);
-      card.appendChild(el('div', 'nm', s.done ? '✓ ' + level.name : level.name));
+      card.appendChild(levelName(level, s.done));
       card.addEventListener('click', () => openLevel(level));
       grid.appendChild(card);
     }
@@ -3608,7 +5362,7 @@ function buildWall() {
     .filter((c) => CATS[c]).sort((a, b) => profile.setsEarned[a] - profile.setsEarned[b]);
   for (const c of earned) {
     const chip = el('span', 'setbadge');
-    chip.appendChild(el('i', '', CATS[c].icon));
+    chip.appendChild(catDot(c, 22));
     chip.appendChild(el('b', '', CATS[c].label));
     sets.appendChild(chip);
   }
@@ -3638,6 +5392,12 @@ function buildWall() {
     placard.appendChild(el('div', 'dt', prettyDate(s.ts)));
     piece.appendChild(placard);
     piece.addEventListener('click', () => openArtView(l, s.ts));
+    const rb = el('span', 'artreplay');
+    rb.setAttribute('role', 'button');
+    rb.setAttribute('aria-label', tr('Watch replay'));
+    rb.appendChild(replayIcon(16));
+    rb.addEventListener('click', (e) => { e.stopPropagation(); Replay.open(l, 'wall'); });
+    frame.appendChild(rb);
     grid.appendChild(piece);
   }
 }
@@ -3647,7 +5407,7 @@ function openArtView(level, ts) {
   artViewLevel = level;
   const cv = $('artViewCanvas');
   cv.width = level.width; cv.height = level.height;   // sized before fallback
-  drawPromoThumb(cv, level);
+  drawPromoThumb(cv, level, 1024);
   $('artViewName').textContent = level.name;
   $('artViewDate').textContent = ts ? 'Finished ' + prettyDate(ts) : '';
   $('artView').classList.add('open');
@@ -3664,7 +5424,7 @@ function shareArtwork(level) {
   o.fillStyle = '#fbfaf6';
   o.fillRect(0, 0, out.width, out.height);
   const src = makeCanvas(level.width, level.height);
-  drawPromoThumb(src, level);
+  drawPromoThumb(src, level, S);
   o.imageSmoothingEnabled = true;
   o.imageSmoothingQuality = 'high';
   o.drawImage(src, 0, 0, S, h);
@@ -3934,10 +5694,11 @@ const PhotoImport = {
       return;
     }
     LEVELS.push(lv);
+    homeInvalidate();
     $('photoSheet').classList.remove('open');
     this.draft = null;
     Analytics.track('photo_create', { cells: lv.palette.reduce((a, b) => a + b.count, 0) });
-    toast('Added to My Photos \uD83D\uDCF8');
+    toast('Added to My Photos');
     openLevel(lv);
   },
 };
@@ -3967,7 +5728,7 @@ function scheduleWiggle() {
     scheduleWiggle();
     if (document.hidden || REDUCED_MOTION) return;
     if (!$('gallery').classList.contains('active')) return;
-    const candidates = [...document.querySelectorAll('#shelves .scard:not(.done-card)')]
+    const candidates = [...document.querySelectorAll('#shelves .hg-card:not([data-state="done"]):not(.create)')]
       .filter((c) => {
         const r = c.getBoundingClientRect();
         return r.bottom > 90 && r.top < innerHeight - 30;
@@ -3979,10 +5740,6 @@ function scheduleWiggle() {
     pick.classList.add('wiggle');
     setTimeout(() => pick.classList.remove('wiggle'), 1600);
     // characters with generated sprite frames really move (tongue/wink/wave)
-    const lv = LEVELS.find((l) => l.id === pick.dataset.lid);
-    if (lv && lv.anim && lv.anim.length) {
-      playThumbAnim(pick, lv, pick.classList.contains('done-card'));
-    }
   }, 2200 + Math.random() * 2200);   // organic, not metronomic
 }
 scheduleWiggle();
@@ -4003,7 +5760,7 @@ function playThumbAnim(card, lv, done) {
 // ---------------------------------------------------------------- UI wiring
 function toast(msg, ms = 2200) {
   const t = $('toast');
-  t.textContent = tr(msg);
+  if (msg && msg.nodeType) t.replaceChildren(msg); else t.textContent = tr(msg);
   t.classList.add('show');
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove('show'), ms);
@@ -4019,12 +5776,23 @@ function updateCoinUI() {
 // of showing. updateToolButtons() only writes the in-level toolbar badges,
 // which you cannot see from the shop.
 const BOOSTER_META = {
-  bucket: { icon: '🪣', label: 'Bucket' },
-  hint:   { icon: '💡', label: 'Hint' },
-  bomb:   { icon: '💣', label: 'Bomb' },
-  brush:  { icon: '🖌️', label: 'Brush' },
-  coins:  { icon: '🪙', label: 'Coins' },
+  bucket: { img: 'bucket', label: 'Bucket' },
+  hint:   { img: 'wand',   label: 'Hint' },
+  bomb:   { img: 'bomb',   label: 'Bomb' },
+  brush:  { img: 'brush',  label: 'Brush' },
+  coins:  { img: 'coin',   label: 'Coins' },
 };
+// Reward-sheet hero: the tool's own toolbar PNG, or a Phosphor glyph.
+function setRewardIcon(kind) {
+  const box = $('rewardIcon');
+  const meta = BOOSTER_META[kind];
+  if (meta) {
+    const im = document.createElement('img');
+    im.src = `icons/tools/${meta.img}.png`; im.alt = '';
+    box.replaceChildren(im);
+  } else box.replaceChildren(icon(kind === 'trophy' ? 'trophy-fill' : 'gift-fill'));
+  box.classList.toggle('glyph', !meta);
+}
 
 function updateShopUI() {
   document.querySelectorAll('[data-own]').forEach((el) => {
@@ -4036,7 +5804,7 @@ function updateShopUI() {
 
 // One place that grants, updates every surface, persists, and confirms.
 function grantReward(kind, amount = 1) {
-  const meta = BOOSTER_META[kind] || { icon: '🎁', label: kind };
+  const meta = BOOSTER_META[kind] || { label: kind };
   let total;
   if (kind === 'coins') {
     profile.coins += amount;
@@ -4048,7 +5816,7 @@ function grantReward(kind, amount = 1) {
   updateCoinUI(); updateToolButtons(); updateShopUI();
   saveNow();          // persist immediately — not saveSoon(); a reward must
                       // survive the player closing the app straight after
-  $('rewardIcon').textContent = meta.icon;
+  setRewardIcon(kind);
   $('rewardTitle').textContent = `+${amount} ${meta.label}`;
   $('rewardSub').textContent = kind === 'coins'
     ? 'Added to your balance' : 'Added to your painting kit';
@@ -4066,8 +5834,16 @@ function openStore() { updateShopUI(); $('storeSheet').classList.add('open'); }
 function leavePainting() {
   saveNow();                       // before the ad, never after
   const id = G.level && G.level.id;
-  if (Ads.interstitialDue('exit', id)) Ads.showInterstitial('exit', () => showScreen('gallery'), id);
-  else showScreen('gallery');
+  // where people give up: progress and time on the painting at exit
+  Analytics.track('level_exit', {
+    id, done: !!G.done, cells: G.totalCells,
+    pct: G.totalCells ? Math.round(100 * G.filledCount / G.totalCells) : 0,
+    secs: G.openedAt ? Math.round((Date.now() - G.openedAt) / 1000) : null,
+  });
+  const lvl = G.level;
+  const arrive = () => { showScreen('gallery'); Upsell.onGalleryArrive({ finished: false, level: lvl }); };
+  if (Ads.interstitialDue('exit', id)) Ads.showInterstitial('exit', arrive, id);
+  else arrive();
 }
 $('btnBack').addEventListener('click', leavePainting);
 $('btnSettings').addEventListener('click', () => {
@@ -4100,8 +5876,9 @@ document.querySelectorAll('.sheet-wrap').forEach((w) =>
 // gesture closing the top sheet rather than leaving the app.
 document.querySelectorAll('.sheet-wrap').forEach((w) => {
   const panel = w.querySelector('.sheet');
-  if (!panel || panel.querySelector('.sheet-close')) return;
-  const btn = el('button', 'sheet-close', '✕');
+  if (!panel || panel.querySelector('.sheet-close') || panel.classList.contains('nox')) return;
+  const btn = el('button', 'sheet-close');
+  btn.appendChild(icon('x'));
   btn.setAttribute('aria-label', 'Close');
   btn.addEventListener('click', () => closeSheet(w));
   panel.insertBefore(btn, panel.firstChild);
@@ -4140,7 +5917,7 @@ function closeSheet(w) { w.classList.remove('open'); }
       } else {
         const i = _sheetStack.lastIndexOf(w.id);
         if (i >= 0) _sheetStack.splice(i, 1);
-        // Consume this sheet's history entry however it was closed — ✕,
+        // Consume this sheet's history entry however it was closed (close button,
         // backdrop, "Got it", or any of the direct classList.remove call
         // sites. Skipped when the close came FROM a back press, where the
         // browser has already popped the entry for us.
@@ -4153,7 +5930,7 @@ function closeSheet(w) { w.classList.remove('open'); }
       }
     }
   });
-  document.querySelectorAll('.sheet-wrap').forEach((w) => {
+  document.querySelectorAll('.sheet-wrap, #replayOverlay').forEach((w) => {
     w.dataset.wasOpen = w.classList.contains('open') ? '1' : '0';
     obs.observe(w, { attributes: true, attributeFilter: ['class'] });
   });
@@ -4180,7 +5957,11 @@ function closeSheet(w) { w.classList.remove('open'); }
       if (active.id === 'game') {
         saveNow();                              // never lose a painting to a back press
         const gid = G.level && G.level.id;
-        if (Ads.interstitialDue('exit', gid)) { Ads.showInterstitial('exit', home, gid); return; }
+        const glvl = G.level;
+        const arrive = () => { home(); Upsell.onGalleryArrive({ finished: false, level: glvl }); };
+        if (Ads.interstitialDue('exit', gid)) { Ads.showInterstitial('exit', arrive, gid); return; }
+        arrive();
+        return;
       }
       home();
     }
@@ -4240,14 +6021,24 @@ document.querySelectorAll('.chip[data-rt]').forEach((c) =>
     Notify.reschedule();
   }));
 
-// One-time soft ask, on the third launch — by then someone has chosen to
-// come back, which is when the offer is welcome rather than noise.
+// One-time soft ask, right after the player's FIRST finished painting is
+// closed (the moment of most goodwill; most installs never reach a third
+// launch). Never on top of the store-review prompt, a trophy, an ad or any
+// open sheet: callers skip it when they raised one of those, and a skipped
+// ask is simply retried after the next completion or at the next launch,
+// because askedReminders is only set once the sheet is actually shown.
+// Returns TRUE when it scheduled its sheet (the moment is taken: no other ask).
 function maybeAskReminders() {
-  if (profile.askedReminders || profile.settings.reminders) return;
-  if (profile.opens < 3 || !Notify.available()) return;
-  profile.askedReminders = true;
-  saveNow();
-  setTimeout(() => $('remindAsk').classList.add('open'), 900);
+  if (profile.askedReminders || profile.settings.reminders) return false;
+  if (profile.imagesCompleted < 1 || !Notify.available()) return false;
+  setTimeout(() => {
+    if (document.querySelector('.sheet-wrap.open, #winOverlay.open')) return;
+    if (profile.askedReminders) return;
+    profile.askedReminders = true;
+    saveNow();
+    $('remindAsk').classList.add('open');
+  }, 900);
+  return true;
 }
 $('remindYes').addEventListener('click', async () => {
   $('remindAsk').classList.remove('open');
@@ -4280,6 +6071,7 @@ for (const [id, key] of [['setSound', 'sound'], ['setHaptics', 'haptics'],
                          ['setSparkle', 'sparkle'], ['setBigNums', 'bigNumbers']]) {
   $(id).addEventListener('click', () => {
     profile.settings[key] = !profile.settings[key];
+    if (key === 'sound' && !profile.settings.sound) Sound.bedStop();
     syncSettingToggles(); saveSoon();
     needRender = true;   // bigNumbers changes the canvas number font
   });
@@ -4321,21 +6113,34 @@ $('btnHome').addEventListener('click', () => {
   // that earn reviews, and an interstitial over them trades a rating for a
   // fraction of a cent.
   const wid = G.level && G.level.id;
-  if (!celebrating && Ads.interstitialDue('exit', wid)) {
-    Ads.showInterstitial('exit', () => showScreen('gallery'), wid);
-  } else showScreen('gallery');
+  const wlvl = G.level;
+  // The welcome offer, the reminder ask and the "Go ad-free" sheet never share
+  // a moment, and none of them sits on a trophy or a rating prompt.
+  const arrive = () => {
+    showScreen('gallery');
+    if (!celebrating && !Offer.maybeShow() && !maybeAskReminders()) {
+      Upsell.onGalleryArrive({ finished: true, level: wlvl });
+    }
+  };
+  if (!celebrating && Ads.interstitialDue('exit', wid)) Ads.showInterstitial('exit', arrive, wid);
+  else arrive();
 });
 $('btnNext').addEventListener('click', () => {
   $('winOverlay').classList.remove('open');
   G.confetti.length = 0;
+  let reviewShown = false;
+  let celebrating = !!_pendingSetAward;
   if (_pendingSetAward) { showSetAward(_pendingSetAward); _pendingSetAward = null; }
-  else Review.maybeAsk();
-  const next = LEVELS.find((l) => !levelProgressSummary(l).done);
+  else if (Review.maybeAsk()) { celebrating = true; reviewShown = true; }
+  // new players go on to the next tiny starter, not the first big painting
+  const next = nextStarter() || LEVELS.find((l) => !levelProgressSummary(l).done);
   if (next) {
     // End of a level IS the natural break Google names, so this placement
-    // is the safe one. It still goes through the same caps.
-    if (Ads.interstitialDue('next')) Ads.showInterstitial('next', () => openLevel(next, { noAd: true }));
-    else openLevel(next);
+    // is the safe one. It still goes through the same caps — and, as on the
+    // Home button, never over a trophy or a rating prompt.
+    if (!celebrating && Ads.interstitialDue('next', next.id)) Ads.showInterstitial('next', () => openLevel(next, { noAd: true }), next.id);
+    else if (reviewShown) Review.afterCard(() => openLevel(next, { noAd: true }));   // not under Google's card
+    else { openLevel(next, { noAd: celebrating }); if (!celebrating) maybeAskReminders(); }
   }
   else { toast('Every painting finished — beautifully done. New collections soon.'); showScreen('gallery'); }
 });
@@ -4392,10 +6197,10 @@ function checkSetComplete(level) {
 function showSetAward(cat) {
   const meta = CATS[cat];
   if (!meta) return;
-  $('rewardIcon').textContent = '\uD83C\uDFC6';
+  setRewardIcon('trophy');
   $('rewardTitle').textContent = tr('{name} Collection', { name: meta.label });
   $('rewardSub').textContent = 'Every painting on this shelf, finished';
-  $('rewardTotal').textContent = tr('✨ Set complete — {icon} badge earned', { icon: meta.icon });
+  $('rewardTotal').replaceChildren(catDot(cat, 22), document.createTextNode(tr('Set complete — badge earned')));
   $('rewardSheet').classList.add('open');
 }
 
@@ -4405,8 +6210,16 @@ function showSetAward(cat) {
 // decides whether a dialog actually appears and self-throttles, so the
 // ladder here only bounds how often we ASK. Never on the web build.
 const Review = {
-  LADDER: [2, 7, 20],                      // completions that trigger an ask
+  // Completions that trigger an ask. The first lands after the 1st or 2nd
+  // painting (the notification soft-ask owns completion 1, see
+  // maybeAskReminders); if the moment at 2 is taken by a trophy or an open
+  // sheet the ask simply fires at the next completion, never later than the
+  // 3rd in practice. Google allows roughly one dialog a month, so every ask
+  // after the first also waits MIN_GAP_DAYS since the previous one.
+  LADDER: [2, 8, 20],
+  MIN_GAP_DAYS: 30,
   _plugin: null,
+  _askedAt: 0,                             // when the card was last requested (this session)
   init() {
     if (!IS_NATIVE) return;
     try {
@@ -4415,21 +6228,317 @@ const Review = {
     } catch { this._plugin = null; }
   },
   // Returns TRUE when a rating prompt was actually raised, so callers can
-  // avoid stacking anything on top of it. Previously returned nothing, and
-  // an exit interstitial checked a property that never existed — the guard
-  // read as always-safe and would have put an ad over the rating prompt.
+  // avoid stacking anything on top of it (an ad, the reminder ask).
   maybeAsk() {
     if (!this._plugin) return false;
     const asked = profile.reviewAsks || 0;
     const due = this.LADDER[asked];
     if (due === undefined || profile.imagesCompleted < due) return false;
+    if (Date.now() - (profile.reviewLastAt || 0) < this.MIN_GAP_DAYS * 864e5) return false;
+    // never over another sheet (trophy, reminder ask, store, replay...)
+    if (document.querySelector('.sheet-wrap.open, #replayOverlay.open')) return false;
     profile.reviewAsks = asked + 1;
+    profile.reviewLastAt = Date.now();
     saveNow();
-    Analytics.track('review_asked', { at: profile.imagesCompleted });
+    Analytics.track('review_asked', { at: due, completions: profile.imagesCompleted });
+    this._askedAt = Date.now();
     try { this._plugin.requestReview(); } catch { /* silently skip */ }
     return true;
   },
+  // requestReview() resolves immediately while Google's card is still coming
+  // up, so "Next" used to open the next painting underneath it. Run `go`
+  // once at least ~1.5 s have passed AND the app is foreground again (the
+  // card takes the WebView out of focus while it is up). Fail-safe: a hard
+  // ceiling releases it whatever the visibility events did.
+  afterCard(go) {
+    let done = false, left = false;
+    const t0 = Date.now();
+    const finish = () => {
+      if (done) return;
+      done = true;
+      removeEventListener('blur', onBlur); removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+      clearInterval(poll); clearTimeout(cap);
+      try { go(); } catch { /* never strand the player */ }
+    };
+    const check = () => {
+      if (!done && Date.now() - t0 >= 1500 && !document.hidden && !left) finish();
+    };
+    const onBlur = () => { left = true; };
+    const onFocus = () => { left = false; check(); };       // the card was dismissed
+    const onVis = () => { if (document.hidden) left = true; else left = false; check(); };
+    addEventListener('blur', onBlur); addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    const poll = setInterval(check, 250);
+    const cap = setTimeout(finish, 12000);
+  },
 };
+
+// ---- colouring replay -------------------------------------------------------
+// A full-screen timelapse of one painting colouring itself in, from the grey
+// numbered grid to the finished art, in the order the player really painted
+// it (progress record `o`) or, for paintings finished before the order was
+// recorded, a synthesised colour-by-colour sweep (synthOrder). Always 6-9 s
+// (shorter with reduced motion) however big the painting: the cells revealed
+// per frame scale with its size. One canvas, drawn incrementally: each frame
+// copies only the newly revealed cells from a pre-masked artwork layer, and
+// never repaints the whole picture.
+const Replay = {
+  S: 0, W: 0, H: 0, n: 0,
+  level: null, order: [], cells: null, source: '', legacy: false,
+  base: null, art: null, raf: 0, t0: 0, dur: 7000, k: 0, playing: false,
+  lastTick: 0, frameDeltas: [], _lastFrame: 0, _timers: [],
+
+  // the order cells were painted: recorded when we have it, topped up with a
+  // synthesised sweep for any cell the record misses (so the end is always
+  // the complete picture)
+  loadOrder(level, live) {
+    const W = level.width;
+    const cells = (G.level && G.level.id === level.id && G.cells) ? G.cells : decodeCells(level.cells);
+    let rec = [], sy = 0;
+    if (live && G.level && G.level.id === level.id) {
+      rec = G.filledList.slice(); sy = G.synthN || 0;
+    } else {
+      const sv = loadJSON('sp_prog_' + level.id, null);
+      if (sv && sv.o) { rec = decodeOrder(sv.o, cells.length); sy = (sv.sy | 0) || 0; }
+    }
+    const seen = new Uint8Array(cells.length), good = [];
+    for (const i of rec) {
+      if (i >= 0 && i < cells.length && cells[i] && !seen[i]) { seen[i] = 1; good.push(i); }
+    }
+    const rest = [];
+    for (let i = 0; i < cells.length; i++) if (cells[i] && !seen[i]) rest.push(i);
+    const legacy = good.length === 0 || sy >= good.length * 0.9;
+    return { order: good.concat(rest.length ? synthOrder(cells, W, rest) : []), legacy, cells };
+  },
+
+  // resolves once the painting's art image is usable (or after a short wait,
+  // then the flat colours stand in)
+  whenArt(level) {
+    return new Promise((res) => {
+      if (!level.art || profile.settings.revealStyle !== 'painting') return res(null);
+      loadLevelArt(level);
+      const img = artImages.get(level.id);
+      if (img === null) return res(null);
+      const ok = () => img.complete && img.naturalWidth;
+      if (ok()) return res(img);
+      const done = () => res(ok() ? img : null);
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', () => res(null), { once: true });
+      setTimeout(done, 2500);
+    });
+  },
+
+  async open(level, source, live) {
+    if (!level || this.playing && this.level === level && this.source === source) return;
+    this.stop();
+    const ov = $('replayOverlay');
+    this.level = level; this.source = source || 'wall';
+    const lo = this.loadOrder(level, !!live);
+    this.order = lo.order; this.cells = lo.cells; this.legacy = lo.legacy;
+    this.W = level.width; this.H = level.height; this.n = this.order.length;
+    if (!this.n) return;
+    $('replayName').textContent = level.name;
+    ov.classList.remove('finished');
+    ov.classList.add('open');
+    Analytics.track('replay_view', { id: level.id, source: this.source, legacy: this.legacy });
+    const img = await this.whenArt(level);
+    if (!ov.classList.contains('open') || this.level !== level) return;   // closed while waiting
+    this.build(img);
+    this.start();
+  },
+
+  build(img) {
+    const { W, H } = this, level = this.level;
+    const dprR = Math.min(devicePixelRatio || 1, 2);
+    const maxW = Math.min(innerWidth - 32, 560);
+    const maxH = Math.max(120, innerHeight - 230);
+    const cssW = Math.max(60, Math.min(maxW, maxH * W / H));
+    const cssH = cssW * H / W;
+    const S = Math.max(2, Math.min(CP, Math.floor(Math.min(W * CP, cssW * dprR) / W)));
+    this.S = S;
+    const cv = $('replayCanvas');
+    cv.width = W * S; cv.height = H * S;
+    const st = $('replayStage');
+    st.style.width = cssW + 'px'; st.style.height = cssH + 'px';
+
+    // layer 1: ghost greys (+ grid and numbers when the cells are big enough
+    // on screen to read them — small paintings)
+    const rgb = level.palette.map((p) => hexRGB(p.hex));
+    const paper = level.palette.map((p) => paperRGB(p.hex));   // same paper-white cells as the board
+    const tiny = makeCanvas(W, H), tc = tiny.getContext('2d');
+    const gi = tc.createImageData(W, H), ci = tc.createImageData(W, H);
+    for (let i = 0; i < this.cells.length; i++) {
+      const c = this.cells[i], o = i * 4;
+      if (!c) { gi.data[o] = gi.data[o + 1] = gi.data[o + 2] = 255; gi.data[o + 3] = 255; continue; }
+      const pp = paper[c - 1];
+      gi.data[o] = pp[0]; gi.data[o + 1] = pp[1]; gi.data[o + 2] = pp[2]; gi.data[o + 3] = 255;
+      const r = rgb[c - 1];
+      ci.data[o] = r[0]; ci.data[o + 1] = r[1]; ci.data[o + 2] = r[2]; ci.data[o + 3] = 255;
+    }
+    const base = this.base = makeCanvas(W * S, H * S), b = base.getContext('2d');
+    tc.putImageData(gi, 0, 0);
+    b.imageSmoothingEnabled = false;
+    b.drawImage(tiny, 0, 0, W * S, H * S);
+    if (cssW / W >= 12) {
+      b.strokeStyle = CELL_LINE; b.lineWidth = Math.max(1, S / 24);
+      b.beginPath();
+      for (let x = 0; x <= W; x++) { b.moveTo(x * S, 0); b.lineTo(x * S, H * S); }
+      for (let y = 0; y <= H; y++) { b.moveTo(0, y * S); b.lineTo(W * S, y * S); }
+      b.stroke();
+      b.textAlign = 'center'; b.textBaseline = 'middle';
+      b.font = `600 ${S * 0.5}px -apple-system, sans-serif`;
+      for (let i = 0; i < this.cells.length; i++) {
+        const c = this.cells[i];
+        if (!c) continue;
+        b.fillStyle = CELL_INK;
+        b.fillText(c, ((i % W) + 0.5) * S, (((i / W) | 0) + 0.54) * S);
+      }
+    }
+
+    // layer 2: the artwork, masked to the painting's shape. The real art in
+    // 'painting' reveal mode (as in the game), flat colours otherwise.
+    const art = this.art = makeCanvas(W * S, H * S), a = art.getContext('2d');
+    if (img) {
+      a.imageSmoothingEnabled = true; a.imageSmoothingQuality = 'high';
+      a.drawImage(img, 0, 0, W * S, H * S);
+      tc.putImageData(ci, 0, 0);
+      a.globalCompositeOperation = 'destination-in';
+      a.imageSmoothingEnabled = false;
+      a.drawImage(tiny, 0, 0, W * S, H * S);
+      a.globalCompositeOperation = 'source-over';
+    } else {
+      tc.putImageData(ci, 0, 0);
+      a.imageSmoothingEnabled = false;
+      a.drawImage(tiny, 0, 0, W * S, H * S);
+    }
+  },
+
+  start() {
+    cancelAnimationFrame(this.raf);
+    this._timers.forEach(clearTimeout); this._timers = [];
+    const ov = $('replayOverlay');
+    ov.classList.remove('finished');
+    $('replayHint').textContent = tr('Tap to skip');
+    const ctx2 = $('replayCanvas').getContext('2d');
+    ctx2.globalCompositeOperation = 'source-over';
+    ctx2.drawImage(this.base, 0, 0);
+    this.k = 0; this.playing = true; this.lastTick = 0;
+    this.frameDeltas = []; this._lastFrame = 0;
+    // 6 s for a small painting up to 9 s for a big one; calm and short when
+    // the player asks for reduced motion
+    this.dur = REDUCED_MOTION ? 2500 : 6000 + 3000 * clamp((this.n - 400) / 6600, 0, 1);
+    $('replayBar').firstElementChild.style.width = '0%';
+    this.t0 = 0;
+    this.raf = requestAnimationFrame((t) => this.frame(t));
+    Sound.bedStart();
+  },
+
+  frame(now) {
+    if (!this.playing) return;
+    if (!$('replayOverlay').classList.contains('open')) { this.stop(); return; }
+    if (!this.t0) this.t0 = now;
+    if (this._lastFrame) {
+      this.frameDeltas.push(now - this._lastFrame);
+      if (this.frameDeltas.length > 900) this.frameDeltas.shift();
+    }
+    this._lastFrame = now;
+    const t = Math.min(1, (now - this.t0) / this.dur);
+    // ease in and out: starts slow, accelerates, settles at the end
+    const p = REDUCED_MOTION ? t : 0.5 - 0.5 * Math.cos(Math.PI * t);
+    const target = t >= 1 ? this.n : Math.min(this.n, Math.round(p * this.n));
+    this.draw(target);
+    $('replayBar').firstElementChild.style.width = (100 * this.k / this.n) + '%';
+    if (this.k >= this.n) { this.finish(true); return; }
+    this.raf = requestAnimationFrame((tt) => this.frame(tt));
+  },
+
+  // copy cells [k, target) from the artwork layer onto the display canvas
+  draw(target) {
+    if (target <= this.k) return;
+    const c = $('replayCanvas').getContext('2d');
+    const { S, W } = this;
+    for (let k = this.k; k < target; k++) {
+      const i = this.order[k], x = (i % W) * S, y = ((i / W) | 0) * S;
+      c.drawImage(this.art, x, y, S, S, x, y, S, S);
+    }
+    // soft ticks, rate-limited, in the player's own sound theme (Sound.tick
+    // honours the sound setting); no haptics for a timelapse
+    const nowT = performance.now();
+    if (profile.settings.fillSound === 'soft' && target - this.k >= 4) {
+      // a fast batch of cells: one brush sweep (rate-limited) instead of a tap
+      if (!Sound.sweep()) Sound.tick(this.cells[this.order[target - 1]], { quiet: true });
+    } else if (nowT - this.lastTick > 110) {
+      this.lastTick = nowT;
+      Sound.tick(this.cells[this.order[target - 1]], { quiet: true });
+    }
+    this.k = target;
+  },
+
+  skip() {
+    if (!this.playing) return;
+    cancelAnimationFrame(this.raf);
+    Analytics.track('replay_skip', { id: this.level.id, source: this.source,
+      pct: Math.round(100 * this.k / this.n) });
+    this.draw(this.n);
+    this.finish(false);
+  },
+
+  finish(natural) {
+    this.playing = false;
+    cancelAnimationFrame(this.raf);
+    $('replayBar').firstElementChild.style.width = '100%';
+    $('replayOverlay').classList.add('finished');
+    if (natural) {
+      Analytics.track('replay_complete', { id: this.level.id, source: this.source,
+        ms: Math.round(performance.now() - (this.t0 || 0)) });
+      Sound.resolve();
+      if (!REDUCED_MOTION) this.sparkle();
+    }
+    Sound.bedStop();
+  },
+
+  // a gentle shine sweep and a few twinkles over the finished painting
+  sparkle() {
+    const st = $('replayStage'), sh = $('replayShine');
+    sh.classList.remove('go'); void sh.offsetWidth; sh.classList.add('go');
+    const made = [];
+    for (let k = 0; k < 14; k++) {
+      const sp = el('i', 'rp-spark');
+      sp.style.left = (6 + Math.random() * 88) + '%';
+      sp.style.top = (6 + Math.random() * 88) + '%';
+      sp.style.animationDelay = (Math.random() * 0.7) + 's';
+      st.appendChild(sp); made.push(sp);
+    }
+    this._timers.push(setTimeout(() => made.forEach((m) => m.remove()), 2000));
+  },
+
+  stop() {
+    this.playing = false;
+    Sound.bedStop();
+    cancelAnimationFrame(this.raf);
+    this._timers.forEach(clearTimeout); this._timers = [];
+    document.querySelectorAll('#replayStage .rp-spark').forEach((m) => m.remove());
+  },
+  close() {
+    this.stop();
+    $('replayOverlay').classList.remove('open');
+    this.base = this.art = null;       // free the two work canvases
+  },
+};
+$('replayStage').addEventListener('click', () => Replay.skip());
+$('replayClose').addEventListener('click', () => Replay.close());
+$('replayAgain').addEventListener('click', () => {
+  if (!Replay.level) return;
+  Analytics.track('replay_view', { id: Replay.level.id, source: 'again', legacy: Replay.legacy });
+  Replay.start();
+});
+$('btnReplay').addEventListener('click', () => {
+  if (G.level) Replay.open(G.level, 'win', true);
+});
+$('artViewReplay').addEventListener('click', () => {
+  if (artViewLevel) Replay.open(artViewLevel, 'wall_view');
+});
 
 // ---- remote catalog: the daily-drop engine --------------------------------
 // The APK ships a bundled levels.js; this fetches catalog.json from the
@@ -4447,30 +6556,78 @@ const Review = {
 const RemoteCatalog = {
   URL: 'https://classic888ai.github.io/serene-canvas/catalog.json',
   applied: new Set(),
+  // Dev/QA only: on a plain-web localhost page, ?catalog=<url> points the
+  // feed at a local test catalog. Never active in the APK (IS_NATIVE) or on
+  // the deployed site (not localhost).
+  feedUrl() {
+    try {
+      if (!IS_NATIVE && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+        const q = new URLSearchParams(location.search).get('catalog');
+        if (q) return q;
+      }
+    } catch { /* fall through */ }
+    return this.URL;
+  },
+  // One level record -> LEVELS, with every guard. Shared by `levels` and by
+  // released `scheduled` entries. Returns true when it was added.
+  addLevel(lv, cat, have) {
+    try {
+      if (!lv || !lv.id || have.has(lv.id) || this.applied.has(lv.id)) return false;
+      if (!CATS[lv.cat]) return false;                   // no shelf for it
+      if (!(lv.width > 0) || !(lv.height > 0)) return false;
+      if (typeof lv.cells !== 'string' ||
+          decodeCells(lv.cells).length !== lv.width * lv.height) return false;
+      if (lv.art && cat.artBase) {
+        lv.art = cat.artBase + lv.id + '.jpg'; lv.remote = 1;
+        // 384 px card thumbnail (pipeline/make_thumbs.py), resolved like `art`: an entry that declares
+        // a thumb lives at <artBase>t/<id>.webp unless the catalog gives a thumbBase
+        if (cat.thumbBase) lv.thumb = cat.thumbBase + lv.id + '.webp';
+        else if (lv.thumb) lv.thumb = cat.artBase + 't/' + lv.id + '.webp';
+      }
+      localizeLevel(lv);
+      LEVELS.push(lv);
+      this.applied.add(lv.id);
+      have.add(lv.id);
+      return true;
+    } catch { return false; }                            // one bad record must not sink the drop
+  },
+  // `scheduled` (build 17+; build 16 reads only `levels`): entries carry a
+  // device-local release date "drop". Before it the painting is NOT in
+  // LEVELS; only its name is remembered so reminders can announce it.
+  mergeScheduled(cat, have) {
+    let added = 0;
+    if (!cat || !Array.isArray(cat.scheduled)) return 0;
+    const today = localDateStr();
+    for (const lv of cat.scheduled) {
+      try {
+        if (!lv || !lv.id || !/^\d{4}-\d{2}-\d{2}$/.test(lv.drop || '')) continue;
+        if (lv.drop <= today) {
+          if (this.addLevel(lv, cat, have)) added++;
+        }
+        if (lv.drop >= today && CATS[lv.cat] && !DROP_META[lv.drop]) {
+          const nm = (lv.names && lv.names[window.LANG]) || tr(lv.name);
+          DROP_META[lv.drop] = { id: lv.id, name: nm };
+        }
+      } catch { /* skip the bad entry */ }
+    }
+    return added;
+  },
   merge(cat, live) {
-    if (!cat || !Array.isArray(cat.levels)) return 0;
+    if (!cat) return 0;
     const have = new Set(LEVELS.map((l) => l.id));
     let added = 0;
-    for (const lv of cat.levels) {
-      try {
-        if (!lv || !lv.id || have.has(lv.id) || this.applied.has(lv.id)) continue;
-        if (!CATS[lv.cat]) continue;                     // no shelf for it
-        if (!(lv.width > 0) || !(lv.height > 0)) continue;
-        if (typeof lv.cells !== 'string' ||
-            decodeCells(lv.cells).length !== lv.width * lv.height) continue;
-        if (lv.art && cat.artBase) { lv.art = cat.artBase + lv.id + '.jpg'; lv.remote = 1; }
-        localizeLevel(lv);
-        LEVELS.push(lv);
-        this.applied.add(lv.id);
-        added++;
-      } catch { /* one bad record must not sink the drop */ }
+    for (const lv of (Array.isArray(cat.levels) ? cat.levels : [])) {
+      if (this.addLevel(lv, cat, have)) added++;
     }
+    added += this.mergeScheduled(cat, have);
+    if (live && Array.isArray(cat.scheduled)) Notify.reschedule();   // name the drops in the reminders
     if (added) {
       freeSet = null;                                    // re-deal the free slots
+      homeInvalidate();                                  // new paintings join the Home order
       if (live) {
         const active = document.querySelector('.screen.active');
         if (active && active.id === 'gallery') buildGallery();
-        toast(added === 1 ? tr('🎨 1 new painting arrived') : tr('🎨 {n} new paintings arrived', { n: added }));
+        toast(added === 1 ? tr('1 new painting arrived') : tr('{n} new paintings arrived', { n: added }));
       }
       Analytics.track('catalog_merged', { n: added, live: !!live });
     }
@@ -4488,7 +6645,7 @@ const RemoteCatalog = {
     try {
       const ctrl = new AbortController();
       setTimeout(() => ctrl.abort(), 6000);
-      const r = await fetch(this.URL, { signal: ctrl.signal, cache: 'no-store' });
+      const r = await fetch(this.feedUrl(), { signal: ctrl.signal, cache: 'no-store' });
       if (!r.ok) return;
       const text = await r.text();
       const cat = JSON.parse(text);
@@ -4508,12 +6665,18 @@ const RemoteCatalog = {
 loadUserLevels();
 RemoteCatalog.boot();
 resizeBoard();
+wireAdFreeBtn();
 buildGallery();
+Telemetry.galleryReady();
 // warm the painting-reveal art in idle time: promo thumbs upgrade once and
 // level opens skip the flat placeholder flash
 setTimeout(() => {
+  // only the painting the player is most likely to open next; the grid uses 384 px thumbnails,
+  // loading all ~260 full-size images here cost ~40 MB of downloads and decodes
   if (profile.settings.revealStyle === 'painting') {
-    for (const l of LEVELS) if (l.art) loadLevelArt(l);
+    const next = LEVELS.filter((l) => l.art).map((l) => ({ l, s: levelProgressSummary(l) }))
+      .filter((e) => !e.s.done && e.s.pct > 0).sort((a, b) => b.s.ts - a.s.ts)[0];
+    if (next) loadLevelArt(next.l);
   }
 }, 900);
 updateCoinUI();
@@ -4530,9 +6693,36 @@ applyReminderVisibility();
 // launching pushes the reminder series back to tomorrow, so a reminder
 // only ever reaches someone who has been away
 profile.opens = (profile.opens || 0) + 1;
+if (!profile.installedAt) profile.installedAt = Date.now();
 saveNow();
+// app_open is the retention backbone (day-N return = an app_open with
+// days_since_install N). Flush soon after launch and once a minute while
+// visible, so a short session is not lost if the app is killed.
+const _wv = Telemetry.boot();   // may emit abnormal_exit for the PREVIOUS run first
+Analytics.track('app_open', { first: profile.opens === 1, webview_info: _wv });
+setTimeout(() => Analytics.flush(), 4000);
+setInterval(() => { if (!document.hidden) Analytics.flush(); }, 60000);
 Notify.reschedule();
+Return.init();
+// Native crash/ANR/OOM/renderer reports -> PostHog (Java side: docs/NATIVE_CRASH_CAPTURE.md)
+(async () => {
+  try {
+    const P = IS_NATIVE && window.Capacitor && window.Capacitor.Plugins.SCNative;
+    if (!P) return;
+    const { json } = await P.getPendingExits();
+    const list = JSON.parse(json || '[]');
+    if (!list.length) return;
+    for (const r of list) {
+      const { exc, ...p } = r;                       // p carries app_version of the dead process
+      Analytics.track('native_exit', p);
+      if (exc) Analytics.track('$exception', { ...exc, source: 'native', reason: r.reason });
+    }
+    // events are now in the localStorage buffer, so acking before the network send is safe
+    await P.ackExits({ upToTs: Math.max(...list.map((r) => r.ts_exit)) });
+  } catch (e) { /* telemetry must never break the game */ }
+})();
 maybeAskReminders();
+Offer.maybeShow(1500);    // retry inside the 72 h window; yields to any sheet already open
 requestAnimationFrame(render);
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => {
@@ -4588,7 +6778,7 @@ $('setBackup').addEventListener('click', () => {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
     Analytics.track('backup', {});
-    toast('Backup saved \u2014 keep it somewhere cozy \uD83D\uDCBE');
+    toast('Backup saved \u2014 keep it somewhere cozy');
   } catch (e) {
     bufferError({ m: 'backup: ' + e.message });
     toast('Backup hit a snag \u2014 try once more?');
@@ -4608,11 +6798,16 @@ $('unlockWatch').addEventListener('click', () => {
 if ($('unlockBuyAll')) {
   $('unlockBuyAll').addEventListener('click', () => {
     $('unlockSheet').classList.remove('open');
-    IAP.buy();
+    IAP.buy(IAP_PRODUCT, 'unlock_sheet');
   });
 }
-if ($('setBuyAll')) $('setBuyAll').addEventListener('click', () => IAP.buy());
-if ($('shopBuyAll')) $('shopBuyAll').addEventListener('click', () => IAP.buy());
+if ($('setBuyAll')) {
+  $('setBuyAll').addEventListener('click', (e) => { e.stopPropagation(); IAP.buy(IAP_PRODUCT, 'settings'); });
+  // the row body (not the price button) opens the sheet the player asked about
+  $('rowGoAdFree').addEventListener('click', () => Upsell.open('settings'));
+  $('setRestorePurchase').addEventListener('click', () => Billing.restore());
+}
+if ($('shopBuyAll')) $('shopBuyAll').addEventListener('click', () => IAP.buy(IAP_PRODUCT, 'shop'));
 $('unlockLater').addEventListener('click', () => {
   pendingUnlock = null;
   $('unlockSheet').classList.remove('open');
@@ -4652,6 +6847,7 @@ $('setFeedback').addEventListener('click', () => {
   }
 });
 
+$('setPrivacy').addEventListener('click', () => Ads.reopenConsent());
 $('setRestore').addEventListener('click', () => $('restoreFile').click());
 $('restoreFile').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0];
@@ -4673,6 +6869,6 @@ $('restoreFile').addEventListener('change', async (e) => {
     location.reload();
   } catch (err) {
     bufferError({ m: 'restore: ' + err.message });
-    toast("That file doesn't look like a backup file \uD83E\uDD14");
+    toast("That file doesn't look like a backup file");
   }
 });

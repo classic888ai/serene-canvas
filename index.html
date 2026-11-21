@@ -22,27 +22,47 @@
 <script src="i18n.02d9674f.js"></script>
 <title>Cozy Home Paint by Number</title>
 <style>
+  /* Figtree (SIL OFL 1.1, fonts/OFL.txt): bundled, so the app works offline */
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 400; font-display: swap;
+    src: url("fonts/Figtree-latin-ext-400.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 400; font-display: swap;
+    src: url("fonts/Figtree-latin-400.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 600; font-display: swap;
+    src: url("fonts/Figtree-latin-ext-600.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 600; font-display: swap;
+    src: url("fonts/Figtree-latin-600.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 700; font-display: swap;
+    src: url("fonts/Figtree-latin-ext-700.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face { font-family: "Figtree"; font-style: normal; font-weight: 700; font-display: swap;
+    src: url("fonts/Figtree-latin-700.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
   :root {
     /* Deep sage / warm terracotta / cream / muted gold. The kawaii
        berry-pink accent was reverted here; sage carries white button text
        at 3.63:1, so keep white text off small sage type and use --ink on
        the soft tint instead. */
-    --accent: #6b8f71;
-    --accent-soft: #e7efe8;   /* 4.60:1 for accent text on it */
+    --accent: #587d60;        /* sage; 4.65:1 with white text */
+    --accent-soft: #e9f1ea;
     --terracotta: #c1663f;
+    --warm: #c1663f;          /* time only: event countdown, streak */
     --gold: #c9a86a;
-    --serif: "New York", ui-serif, Georgia, "Iowan Old Style", "Times New Roman", serif;
-    --ink: #33352f;
-    --ink-soft: #7d7e76;      /* 5.01:1 on the page field, measured */
+    --danger: #c0392b;
+    --font: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans JP", "Hiragino Sans", "Helvetica Neue", sans-serif;
+    --bg: #ffffff;
+    --surface: #f5f6f3;
+    --line: #e8eae5;
+    --e1: 0 1px 2px rgba(20,22,18,.06), 0 2px 8px rgba(20,22,18,.05);
+    --e2: 0 8px 24px rgba(20,22,18,.10);
+    --ink: #24261f;
+    --ink-soft: #6b6d66;      /* 5.4:1 on white */
     --shadow: 0 10px 30px rgba(80, 75, 55, .12);
     --glass: rgba(255, 255, 255, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .7);
-    --card: rgba(255, 255, 255, .88);
-    --sheet: rgba(255, 255, 255, .94);
-    --chipbg: #f1eee3;
-    --ring-track: #e7e5da;
-    --bar-track: #e9e6dc;
-    --row-line: #f0eee5;
+    --card: #ffffff;
+    --sheet: #ffffff;
+    --chipbg: #f5f6f3;
+    --ring-track: #e8eae5;
+    --bar-track: #e8eae5;
+    --row-line: #e8eae5;
     --spring: transform .18s cubic-bezier(.34, 1.56, .64, 1);
     --safe-top: env(safe-area-inset-top, 0px);
     --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -53,13 +73,20 @@
     --ink: #e9e9e6;
     --ink-soft: #a2a39c;
     --accent: #82a488;
-    --accent-soft: #253227;
+    --accent-soft: #243127;
+    --warm: #d9845e;
+    --danger: #e06b5e;
+    --bg: #121316;
+    --surface: #1c1d21;
+    --line: #2c2e33;
+    --e1: 0 1px 2px rgba(0,0,0,.4), 0 2px 8px rgba(0,0,0,.3);
+    --e2: 0 8px 24px rgba(0,0,0,.5);
     --shadow: 0 10px 30px rgba(0, 0, 0, .5);
     --glass: rgba(30, 31, 38, .72);
     --glass-border: 1px solid rgba(255, 255, 255, .08);
-    --card: rgba(32, 33, 40, .92);
-    --sheet: rgba(26, 27, 33, .97);
-    --chipbg: #2a2c28;
+    --card: #202126;
+    --sheet: #1a1b21;
+    --chipbg: #26282c;
     --ring-track: #34362f;
     --bar-track: #34362f;
     --row-line: #2c2e29;
@@ -67,8 +94,8 @@
   * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body {
-    /* humanist sans for UI text; the brand + headings use --serif */
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    /* Figtree (bundled, offline) for all UI text */
+    font-family: var(--font);
     font-size: 16px;
     background: #fff; color: var(--ink);
     user-select: none; -webkit-user-select: none; touch-action: manipulation;
@@ -80,20 +107,7 @@
   /* ---------- Gallery ---------- */
   #gallery {
     flex-direction: column;
-    /* soft studio light: sage mist, warm cream, cool morning sky on paper */
-    background:
-      radial-gradient(120% 60% at 88% -8%, #e9f0e6 0%, transparent 55%),
-      radial-gradient(110% 55% at -12% 18%, #f6efdf 0%, transparent 58%),
-      radial-gradient(120% 70% at 50% 115%, #e6eef0 0%, transparent 60%),
-      #fbfaf6;
-  }
-  html.dark #gallery {
-    /* whisper-subtle neutral glows: cool slate top, faint warm left */
-    background:
-      radial-gradient(120% 60% at 88% -8%, #1e222b 0%, transparent 55%),
-      radial-gradient(110% 55% at -12% 18%, #23211e 0%, transparent 58%),
-      radial-gradient(120% 70% at 50% 115%, #181c23 0%, transparent 60%),
-      #131418;
+    background: var(--bg);
   }
   #gallery header {
     padding: calc(var(--safe-top) + 18px) 20px 10px;
@@ -126,7 +140,7 @@
   }
   .card canvas { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
   .card .meta { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--ink-soft); }
-  .card .meta .done { color: #2eb872; }
+  .card .meta .done { color: var(--accent); }
   .card .bar { width: 80%; height: 5px; border-radius: 3px; background: var(--bar-track); overflow: hidden; }
   .card .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
   .card { position: relative; overflow: hidden; }
@@ -136,7 +150,7 @@
     z-index: 2;
   }
   html.dark .badge-pill { color: #a9c4ae; }
-  .badge-pill.daily { background: #fff3d6; color: #c77c00; }
+  .badge-pill.daily { background: var(--surface); color: var(--warm); }
   .card.done-card::after {
     content: ''; position: absolute; inset: 0; pointer-events: none;
     background: linear-gradient(115deg, transparent 42%, rgba(255,255,255,.65) 50%, transparent 58%);
@@ -254,7 +268,7 @@
     color: rgba(255, 255, 255, .96); text-shadow: 0 1px 4px rgba(35, 45, 35, .35);
   }
   .hero-name {
-    font-family: var(--serif);
+    font-family: var(--font);
     font-size: 27px; font-weight: 700; margin-top: 4px; line-height: 1.12;
     letter-spacing: -.3px; text-shadow: 0 2px 10px rgba(35, 45, 35, .38);
   }
@@ -313,25 +327,7 @@
   .ccirc canvas { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; }
   .ccirc .lbl { font-size: 11px; font-weight: 700; color: var(--ink-soft); margin-top: 5px; }
 
-  #shelves { flex: 1; overflow-y: auto; padding: 4px 0 calc(var(--safe-bottom) + 24px); }
-  .shelf { margin-top: 16px; }
-  .shelf-head {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 2px;
-    padding: 0 20px 10px; font-weight: 700; font-size: 19px; font-family: var(--serif);
-  }
-  /* long event titles ("Year of the Goat") must wrap without shoving the
-     count and countdown pill out of alignment */
-  .shelf-head > span:first-child { min-width: 0; }
-  .shelf-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
-  /* Slightly wider here than in the sheets: shelf headings run at 19px, so
-     the icon box scales with them or the gap reads as uneven. */
-  .shelf-head .ri { flex: 0 0 26px; width: 26px; font-size: 21px; }
-  .shelf-head .cnt { font-size: 13px; color: var(--ink-soft); font-weight: 700; font-family: -apple-system, sans-serif; }
-  .shelf-row {
-    display: flex; gap: 12px; overflow-x: auto; padding: 4px 20px 8px;
-    scrollbar-width: none; scroll-snap-type: x proximity;
-  }
-  .shelf-row::-webkit-scrollbar { display: none; }
+  /* Home grid: #homeScroll is the one scroller (see "Home grid" block at the end) */
   .scard {
     flex: 0 0 138px; background: var(--card); border: var(--glass-border);
     border-radius: 18px; padding: 8px; box-shadow: var(--shadow);
@@ -362,7 +358,7 @@
     position: absolute; top: 6px; right: 6px; z-index: 2;
     display: flex; align-items: center; gap: 4px;
     padding: 4px 9px 4px 5px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 800; line-height: 1; color: #3d7a4d;
+    font-size: 11.5px; font-weight: 800; line-height: 1; color: var(--accent);
     background: var(--sheet); border: var(--glass-border); box-shadow: var(--shadow);
   }
   html.dark .scard .watch-pill { color: #8fc49f; }
@@ -373,6 +369,10 @@
     border-radius: 18px; padding: 6px;
   }
   html.dark .scard .tier { color: #a9c4ae; }
+  .scard .newtag {
+    position: absolute; top: 28px; left: 7px; z-index: 2; font-size: 9px; font-weight: 800;
+    background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 7px;
+  }
   .scard.done-card::after {
     content: ''; position: absolute; inset: 0; pointer-events: none;
     background: linear-gradient(115deg, transparent 42%, rgba(255,255,255,.6) 50%, transparent 58%);
@@ -464,7 +464,14 @@
     bottom: calc(var(--safe-bottom) + var(--ad-h, 54px));
     padding-bottom: 12px; border-radius: 26px 26px 0 0;
   }
-  html.has-ad #shelves { padding-bottom: calc(var(--safe-bottom) + var(--ad-h, 54px) + 28px); }
+  /* --banner-h: real banner height while the bottom banner is showing, 0
+     otherwise (set from Ads._reserve; has-ad is removed after purchase or a
+     failed load). Bottom sheets and overlays sit above the banner instead of
+     under it; the backdrop still covers the full screen. */
+  :root { --banner-h: 0px; }
+  html.has-ad { --banner-h: var(--ad-h, 54px); }
+  .sheet-wrap, #winOverlay { padding-bottom: var(--banner-h); }
+  html.has-ad #homeScroll { padding-bottom: calc(var(--safe-bottom) + var(--ad-h, 54px) + 28px); }
   html.has-ad #galleryGrid { padding-bottom: calc(var(--safe-bottom) + var(--ad-h, 54px) + 28px); }
 
   /* Level progress bar (game screen) */
@@ -483,12 +490,13 @@
 
   #updateBar {
     position: fixed; top: calc(var(--safe-top) + 10px); left: 50%;
-    transform: translate(-50%, -90px); z-index: 120; cursor: pointer;
+    transform: translate(-50%, calc(-100% - var(--safe-top) - 24px)); z-index: 120; cursor: pointer;
+    visibility: hidden; pointer-events: none;
     background: var(--sheet); border: var(--glass-border); box-shadow: var(--shadow);
     border-radius: 999px; padding: 11px 20px; font-weight: 800; font-size: 14px;
-    transition: transform .45s cubic-bezier(.3, .8, .3, 1);
+    transition: transform .45s cubic-bezier(.3, .8, .3, 1), visibility 0s linear .45s;
   }
-  #updateBar.show { transform: translate(-50%, 0); }
+  #updateBar.show { transform: translate(-50%, 0); visibility: visible; pointer-events: auto; transition-delay: 0s; }
 
   /* swatch intelligence: done swatches shrink; selected shows remaining */
   .swatch { transition: width .25s ease, height .25s ease; }
@@ -537,7 +545,7 @@
      portrait column — cap and center it rather than stretching shelves to
      1400px, which shrinks every card into a stamp. */
   @media (min-width: 900px) {
-    #gallery header, #heroWrap, #giftStrip, #catCircles, #shelves {
+    #gallery header, #homeBody {
       width: 100%; max-width: 900px; margin-left: auto; margin-right: auto;
     }
     #bottomBar {
@@ -563,23 +571,12 @@
   .head-btn:active { transform: scale(.92); }
   .head-btn svg { flex: 0 0 auto; }
 
-  #wall {
-    flex-direction: column;
-    /* a lit gallery wall: warm picture light from above onto warm plaster */
-    background:
-      radial-gradient(130% 42% at 50% -6%, rgba(255, 252, 243, .95) 0%, transparent 62%),
-      linear-gradient(#ece5d8, #ded4c3);
-  }
-  html.dark #wall {
-    background:
-      radial-gradient(130% 42% at 50% -6%, rgba(120, 114, 98, .34) 0%, transparent 62%),
-      linear-gradient(#1c1d19, #121310);
-  }
+  #wall { flex-direction: column; background: var(--bg); }
   #wallHead {
     display: flex; align-items: center; gap: 14px; flex: 0 0 auto;
     padding: calc(var(--safe-top) + 16px) 20px 14px;
   }
-  #wallHead h1 { font-family: var(--serif); font-size: 25px; font-weight: 700; }
+  #wallHead h1 { font-family: var(--font); font-size: 25px; font-weight: 700; }
   #wallHead .sub { font-size: 14px; color: var(--ink-soft); font-weight: 600; margin-top: 1px; }
   .round-btn {
     width: 52px; height: 52px; border-radius: 50%; flex: 0 0 auto; color: var(--ink);
@@ -613,7 +610,7 @@
   }
   .artmat canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
   .artplacard { text-align: center; margin-top: 10px; }
-  .artplacard .nm { font-family: var(--serif); font-size: 14.5px; font-weight: 700; }
+  .artplacard .nm { font-family: var(--font); font-size: 14.5px; font-weight: 700; }
   .artplacard .dt { font-size: 12.5px; color: var(--ink-soft); font-weight: 600; margin-top: 2px; }
 
   #wallEmpty { grid-column: 1 / -1; text-align: center; padding: 44px 24px; }
@@ -624,15 +621,7 @@
   #wallEmpty .about-p { margin: 4px 0; }
 
   /* ---------- Search ---------- */
-  #search { flex-direction: column; background: inherit; }
-  #search { background:
-      radial-gradient(120% 60% at 88% -8%, #e9f0e6 0%, transparent 55%),
-      radial-gradient(110% 55% at -12% 18%, #f6efdf 0%, transparent 58%),
-      #fbfaf6; }
-  html.dark #search { background:
-      radial-gradient(120% 60% at 88% -8%, #1e222b 0%, transparent 55%),
-      radial-gradient(110% 55% at -12% 18%, #23211e 0%, transparent 58%),
-      #131418; }
+  #search { flex-direction: column; background: var(--bg); }
   #searchHead {
     display: flex; align-items: center; gap: 12px; flex: 0 0 auto;
     padding: calc(var(--safe-top) + 16px) 20px 12px;
@@ -692,7 +681,7 @@
   }
   .fab .badge {
     position: absolute; top: -3px; right: -3px; min-width: 20px; height: 20px; border-radius: 10px;
-    background: #ff3b30; color: #fff; font-size: 12px; font-weight: 700;
+    background: var(--card); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--e1); font-size: 12px; font-weight: 700;
     display: flex; align-items: center; justify-content: center; padding: 0 5px;
   }
   .fab .lock {
@@ -734,8 +723,8 @@
   #sparkleToggle.on i { left: 25px; }
   #coinPill { display: flex; align-items: center; gap: 5px; font-weight: 800; font-size: 16px; }
   #coinPill .plus {
-    width: 22px; height: 22px; border-radius: 50%; background: #2eb872; color: #fff;
-    font-size: 16px; line-height: 22px; text-align: center; font-weight: 700;
+    width: 22px; height: 22px; border-radius: 50%; background: none; color: var(--accent);
+    font-size: 22px; line-height: 1; display: grid; place-items: center;
   }
   #btnSettings { top: calc(var(--safe-top) + 14px); right: 14px; width: 52px; height: 52px; }
 
@@ -804,7 +793,7 @@
        player — Settings is 855px on a 412x915 Pixel 7, leaving 60px of
        backdrop before system insets ate the rest. Cap the height and scroll
        the contents instead, so there is always something to tap. */
-    max-height: 86vh; overflow-y: auto; position: relative;
+    max-height: calc(86vh - var(--banner-h, 0px)); overflow-y: auto; position: relative;
     overscroll-behavior: contain;
   }
   /* Every sheet gets a real close control. Backdrop-tap is an invisible
@@ -819,7 +808,7 @@
   }
   /* Keep long headings clear of the close button */
   .sheet > h2 { padding-right: 56px; }
-  .sheet h2 { font-family: var(--serif); font-size: 22px; font-weight: 700; margin-bottom: 14px; }
+  .sheet h2 { font-family: var(--font); font-size: 22px; font-weight: 700; margin-bottom: 14px; }
   .sheet .row {
     display: flex; align-items: center; justify-content: space-between;
     padding: 12px 0; border-bottom: 1px solid var(--row-line); font-weight: 600; font-size: 16px;
@@ -828,10 +817,7 @@
   .sheet .row select { font: 600 15px/1.2 inherit; font-family: inherit; color: inherit; background: var(--card, #fff);
     border: 1px solid var(--row-line); border-radius: 12px; padding: 9px 12px; max-width: 55%; }
   .sheet .row > span { display: flex; align-items: center; gap: 10px; }
-  /* Emoji advance widths differ per glyph (🖌️ is far wider than 💡), so a
-     leading emoji in flowing text leaves every label starting at a
-     different x. Fixed-width, centred box puts the icons on one axis and
-     the labels on another. */
+  /* Fixed-width, centred icon box: icons sit on one axis, labels on another. */
   .ri {
     flex: 0 0 28px; width: 28px; font-style: normal;
     font-size: 20px; line-height: 1; text-align: center;
@@ -916,10 +902,10 @@
   .upsell-sub { font-size: 13.5px; font-weight: 600; color: var(--ink-soft); margin-top: 4px; }
   .sheet .row.upsell .buy { width: 100%; font-size: 17px; min-height: 56px; }
   .sheet .toggle { width: 52px; height: 30px; border-radius: 15px; background: #d9d9df; position: relative; transition: background .2s; }
-  .sheet .toggle.on { background: #2eb872; }
+  .sheet .toggle.on { background: var(--accent); }
   .sheet .toggle i { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .2s; }
   .sheet .toggle.on i { left: 25px; }
-  .sheet .danger { color: #ff3b30; }
+  .sheet .danger { color: var(--danger); }
   .sheet .chips { display: flex; gap: 6px; align-items: center; }
   /* The chip group is right-aligned, so an 8-coin price is narrower than a
      10-coin one and every Watch button lands at a different x. Fixed widths
@@ -934,6 +920,94 @@
     font-weight: 700; font-size: 14px; color: var(--ink); min-height: 48px;
   }
   .sheet .chip.on { background: var(--accent); color: #fff; }
+
+
+  /* ---------- "Go ad-free" sheet + thank-you (docs/UPSELL_DESIGN.md, mockups in docs/upsell_screens) ---------- */
+  .sheet.up { background: #fff; backdrop-filter: none; -webkit-backdrop-filter: none; padding: 10px 20px calc(var(--safe-bottom) + 18px); max-height: calc(100vh - 12px - var(--banner-h, 0px)); }
+  /* the banner already separates the sheet from the screen edge: trim the bottom pad so
+     small phones (360x640) still fit the whole sheet without scrolling */
+  html.has-ad .sheet.up { padding-bottom: calc(var(--safe-bottom) + 8px); }
+  .sheet.up .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--row-line); margin: 0 auto 12px; }
+  .sheet.up svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; width: 20px; height: 20px; flex: none; }
+  .up-hero {
+    position: relative; height: 148px; border-radius: 20px; overflow: hidden; display: grid; gap: 3px;
+    background: var(--chipbg);
+  }
+  .up-hero.one { display: block; }
+  .up-hero.trio { grid-template-columns: 1.55fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .up-hero.trio img:first-child { grid-row: 1 / 3; }
+  .up-hero img { width: 100%; height: 100%; min-height: 0; object-fit: cover; display: block; }
+  .up-tag {
+    position: absolute; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 11px 0 9px; border-radius: 999px; background: rgba(255,255,255,.94);
+    font-size: 12.5px; font-weight: 700; color: #33352f; box-shadow: 0 1px 6px rgba(20,22,18,.12);
+    max-width: calc(100% - 20px);
+  }
+  .up-tag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sheet.up .up-tag svg.i { width: 15px; height: 15px; color: var(--accent); stroke-width: 2.4; }
+  .sheet.up h2 {
+    font-family: inherit; font-size: 23px; font-weight: 800; line-height: 1.18; letter-spacing: -.015em;
+    text-align: center; margin: 16px 0 0; padding-right: 0;
+  }
+  .sheet.up p.sub { color: var(--ink-soft); text-align: center; margin-top: 6px; font-size: 15px; font-weight: 500; line-height: 1.4; }
+  .up-ben { margin: 14px 0 16px; border: 1px solid var(--row-line); border-radius: 18px; padding: 2px 14px; }
+  .up-ben .b { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--row-line); }
+  .up-ben .b:last-child { border-bottom: 0; }
+  .up-ben .ic, .pico {
+    width: 36px; height: 36px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; flex: none;
+  }
+  .up-ben b { display: block; font-size: 15.5px; font-weight: 700; line-height: 1.2; }
+  .up-ben span { display: block; font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--ink-soft); margin-top: 1px; }
+  .up-btn {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 52px;
+    border-radius: 16px; font-size: 15px; font-weight: 700; text-align: center; line-height: 1.15;
+  }
+  .up-btn[hidden] { display: none; }
+  .up-btn.pri { background: var(--accent); color: #fff; font-size: 16px; height: 54px; }
+  .up-btn.pri .pr { opacity: .55; font-weight: 500; margin: 0 2px; }
+  .up-btn.sec { background: var(--chipbg); color: var(--ink); margin-top: 8px; }
+  .up-btn.ter { height: 44px; background: none; color: var(--ink-soft); margin-top: 2px; }
+  .up-legal { font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--ink-soft); text-align: center; margin-top: 8px; }
+  .up-link { display: block; margin: 4px auto 0; padding: 8px 12px; font-size: 13px; font-weight: 700; color: var(--ink-soft);
+    text-decoration: underline; text-underline-offset: 2px; }
+  .up-link[hidden] { display: none; }
+  .up-seal {
+    width: 64px; height: 64px; border-radius: 50%; background: var(--accent); color: #fff; display: grid;
+    place-items: center; margin: -32px auto 0; position: relative; border: 4px solid #fff; box-sizing: content-box;
+  }
+  .sheet.up .up-seal svg.i { width: 32px; height: 32px; stroke-width: 2.6; }
+  html.dark .up-ben .ic, html.dark .pico { color: #a9c4ae; }
+  html.dark .up-btn.pri { color: #14211a; }
+  html.dark .sheet.up { background: #1a1b21; }
+  html.dark .up-seal { border-color: #1a1b21; }
+  html.dark .up-tag { background: rgba(30,31,38,.92); color: #e9e9e6; }
+  @media (max-height: 700px) {
+    .up-hero { height: 96px; }
+    .sheet.up h2 { margin-top: 10px; font-size: 21px; }
+    .sheet.up p.sub { margin-top: 4px; font-size: 14px; line-height: 1.3; }
+    .up-ben { margin: 8px 0 10px; }
+    .up-ben .b { padding: 5px 0; }
+    .sheet.up .grab { margin-bottom: 8px; }
+    .up-btn.pri { height: 48px; }
+    .up-btn.sec { height: 44px; margin-top: 6px; }
+    .up-btn.ter { height: 40px; }
+    .up-legal { margin-top: 4px; }
+  }
+  /* Settings > Purchases */
+  .pgrp { font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-soft); padding: 14px 0 2px; }
+  .sheet .row.prow { gap: 12px; justify-content: flex-start; }
+  .sheet .row.prow > .pl { flex: 1; min-width: 0; }
+  .prow .pl b { display: block; font-size: 16px; font-weight: 700; line-height: 1.2; }
+  .prow .pl span { display: block; font-size: 13px; font-weight: 600; line-height: 1.3; color: var(--ink-soft); margin-top: 1px; }
+  .prow svg.i { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; width: 20px; height: 20px; flex: none; }
+  .prow .pico.plain { background: none; color: var(--ink-soft); }
+  .prow .caret { color: var(--ink-soft); width: 22px; height: 22px; }
+  .prow-hit { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 0; font-weight: 600; font-size: 16px; }
+  .sheet .row.prow.hitrow { padding: 0; }
+  .sheet .row.prow.hitrow .prow-hit { padding: 12px 0; }
+  .pown { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 14px; font-weight: 700; flex: none; }
+  html.dark .pown { color: #a9c4ae; }
 
   #winOverlay {
     position: fixed; inset: 0; display: none; z-index: 50; align-items: flex-end; justify-content: center;
@@ -950,7 +1024,7 @@
     box-shadow: 0 -10px 40px rgba(40,30,80,.25);
   }
   #winOverlay.open #winPanel { transform: translateY(0); }
-  #winPanel h2 { font-family: var(--serif); font-size: 26px; font-weight: 700; margin-bottom: 6px; }
+  #winPanel h2 { font-family: var(--font); font-size: 26px; font-weight: 700; margin-bottom: 6px; }
   #winThumb {
     width: 96px; height: 96px; object-fit: contain; image-rendering: pixelated;
     margin: 0 auto 10px; display: block; background: var(--chipbg);
@@ -964,14 +1038,9 @@
   #giftStrip .dots i.on { background: var(--accent); }
   #giftStrip .fire { font-size: 12px; color: var(--ink-soft); font-weight: 700; }
   /* limited-time event shelf */
-  .shelf.event .shelf-head span:first-child {
-    background: linear-gradient(100deg, #6b8f71, #c9a86a);
-    -webkit-background-clip: text; background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
   .event-count {
     font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
-    background: #ffe9c9; color: #c77c00; margin-left: auto;
+    background: var(--surface); color: var(--warm); margin-left: auto;
   }
   #winPanel p { color: var(--ink-soft); font-weight: 600; margin-bottom: 18px; }
   #winPanel .actions { display: flex; gap: 12px; justify-content: center; }
@@ -981,25 +1050,429 @@
   #btnNext { background: var(--accent); color: #fff; }
   #btnShare, #btnHome { background: var(--chipbg); color: var(--accent); }
   html.dark #btnShare, html.dark #btnHome { color: #a9c4ae; }
+  #btnReplay {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; margin: 0 0 12px; padding: 12px; border-radius: 16px;
+    background: var(--accent-soft); color: var(--ink); font-size: 15px; font-weight: 800;
+  }
+  #btnReplay svg, .rp-btn svg, .artreplay svg { flex: none; }
+  /* small replay chip on a finished painting card */
+  .artframe { position: relative; }
+  .artreplay {
+    position: absolute; right: 12px; bottom: 12px; width: 34px; height: 34px;
+    border-radius: 17px; background: rgba(255,255,255,.92); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(40,30,10,.3);
+  }
+  html.dark .artreplay { background: rgba(32,33,40,.92); color: #a9c4ae; }
+  #artViewReplay {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; padding: 14px; margin-top: 8px; font-size: 15px; font-weight: 800;
+    border-radius: 16px; background: var(--accent-soft); color: var(--ink);
+  }
+
+  /* colouring replay: the painting colours itself in again */
+  #replayOverlay {
+    position: fixed; inset: 0; z-index: 80; display: none; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: linear-gradient(160deg, #f8f7f1, #ffffff 55%, #f1f4ec);
+    padding: calc(var(--safe-top) + 16px) 16px calc(var(--safe-bottom) + 16px + var(--banner-h, 0px));
+  }
+  html.dark #replayOverlay { background: linear-gradient(160deg, #191a20, #141519 55%, #14171c); }
+  #replayOverlay.open { display: flex; }
+  #replayStage {
+    position: relative; max-width: 100%; box-shadow: var(--shadow), 0 0 0 1px var(--line); border-radius: 6px;
+    overflow: hidden; touch-action: manipulation; cursor: pointer; background: #fff;
+  }
+  #replayCanvas { display: block; width: 100%; height: 100%; }
+  #replayName { font-family: var(--font); font-size: 20px; font-weight: 700; text-align: center; }
+  #replayBar { width: min(320px, 70vw); height: 5px; border-radius: 3px; background: var(--bar-track); overflow: hidden; }
+  #replayBar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  #replayHint { font-size: 13px; font-weight: 600; color: var(--ink-soft); min-height: 20px; }
+  #replayActions { display: none; gap: 12px; width: min(360px, 100%); }
+  #replayOverlay.finished #replayActions { display: flex; }
+  #replayOverlay.finished #replayBar, #replayOverlay.finished #replayHint { display: none; }
+  .rp-btn {
+    flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 14px; border-radius: 16px; font-size: 16px; font-weight: 800;
+    background: var(--chipbg); color: var(--ink);
+  }
+  .rp-btn.main { background: var(--accent); color: #fff; }
+  #replayShine {
+    position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.55) 50%, transparent 65%);
+    transform: translateX(-100%);
+  }
+  #replayShine.go { animation: rpShine 1.1s ease-out; }
+  @keyframes rpShine { 0% { transform: translateX(-100%); opacity: 1; } 100% { transform: translateX(100%); opacity: 1; } }
+  .rp-spark {
+    position: absolute; width: 14px; height: 14px; pointer-events: none; opacity: 0;
+    background: radial-gradient(circle, #fff 0 22%, rgba(255,236,170,.9) 24% 40%, transparent 70%);
+    animation: rpSpark 1.1s ease-out forwards;
+  }
+  @keyframes rpSpark { 0% { opacity: 0; transform: scale(.2); } 35% { opacity: 1; transform: scale(1.3); } 100% { opacity: 0; transform: scale(.6) translateY(-10px); } }
+
+  /* ======================================================================
+     Build 18 UI polish: Phosphor icons, white surfaces, one type family,
+     one sage accent. Radii 12 chips / 16 buttons / 20 cards / 28 sheets.
+     ====================================================================== */
+  .ic { width: 1em; height: 1em; fill: currentColor; flex: none; vertical-align: -.125em; }
+  .ic.hd { width: 20px; height: 20px; }
+  .ic.lg { width: 24px; height: 24px; }
+  .ic.xl { width: 30px; height: 30px; }
+  .ic.rowic { width: 22px; height: 22px; color: var(--ink-soft); }
+  .ic.tick { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; color: var(--accent); }
+  .coin { width: 16px; height: 16px; object-fit: contain; vertical-align: -3px; }
+  .ticon { filter: none; }
+  button, input, select { font-family: inherit; }
+
+  /* white, quiet header pills (no frosted glass on the lobby) */
+  .head-btn, #galleryCoins, .round-btn, #giftStrip, .cat-chip, .scat-chip, #searchBox {
+    background: var(--card); border: 1px solid var(--line); box-shadow: var(--e1);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  .head-btn { font-weight: 700; }
+  .card, .scard, .ccirc .cir { border: 1px solid var(--line); box-shadow: var(--e1); }
+  .scard { border-radius: 20px; }
+  .cdot { display: inline-block; border-radius: 50%; overflow: hidden; flex: none; border: 1px solid var(--line); }
+  .cdot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .scat-chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px 8px 9px; }
+  .setbadge { gap: 8px; padding: 6px 14px 6px 7px; }
+  .event-count { font-weight: 700; }
+  .hero-label { display: flex; align-items: center; gap: 6px; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; font-weight: 700; }
+  .hero-label .ic { width: 14px; height: 14px; }
+  .hero-go { display: inline-flex; align-items: center; gap: 6px; }
+  .hero-name { font-weight: 700; letter-spacing: -.01em; }
+  #wallHead h1 { font-size: 24px; font-weight: 700; }
+  .artplacard .nm { font-weight: 700; }
+
+  /* difficulty: three-dot meter + the word */
+  .scard .tier { display: inline-flex; align-items: center; gap: 0; font-size: 10px; font-weight: 700; padding: 3px 8px 3px 7px; }
+  .meter {
+    display: inline-block; flex: none; width: 4px; height: 4px; border-radius: 50%; background: currentColor;
+    margin-right: 16px; --f: color-mix(in srgb, currentColor 25%, transparent);
+    box-shadow: 6px 0 0 var(--d2, var(--f)), 12px 0 0 var(--d3, var(--f));
+  }
+  .meter[data-n="2"] { --d2: currentColor; }
+  .meter[data-n="3"] { --d2: currentColor; --d3: currentColor; }
+
+  /* gift strip */
+  #giftStrip { border-radius: 20px; }
+  #giftStrip .giftic { color: var(--warm); display: grid; place-items: center; }
+  #giftStrip .giftic .ic { width: 22px; height: 22px; }
+  #giftStrip .fire { display: inline-flex; align-items: center; gap: 3px; color: var(--warm); }
+  #giftStrip button { display: inline-flex; align-items: center; gap: 5px; }
+
+  /* game chrome */
+  .fab { background: var(--card); border: 1px solid var(--line); box-shadow: var(--e2); color: var(--ink); }
+  .fab .badge { top: -4px; right: -4px; }
+  .fab .lock { background: var(--card); color: var(--ink-soft); border: 1px solid var(--line); box-shadow: var(--e1); }
+  .fab .lock .ic { width: 12px; height: 12px; }
+  .zbtn { background: var(--card); border: 1px solid var(--line); box-shadow: var(--e2); color: var(--ink); }
+  #topPill { background: var(--card); border: 1px solid var(--line); box-shadow: var(--e2); }
+  #darkToggle i { color: var(--warm); }
+  #darkToggle.on i { color: #fff; }
+  #darkToggle i .ic { width: 15px; height: 15px; }
+  #coinPill .plus .ic { width: 22px; height: 22px; }
+  #bottomBar { background: var(--card); border-top: 1px solid var(--line); box-shadow: 0 -4px 20px rgba(20,22,18,.08); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  #btnEraser img { width: 30px; height: 30px; }
+  .swatch .core .ic { width: 26px; height: 26px; }
+  #ftueHand { font-size: 44px; color: #fff; }
+  #ftueHand .ic { width: 44px; height: 44px; }
+  .toast .coin { vertical-align: -3px; }
+  .toast { background: rgba(36,38,31,.94); border-radius: 14px; font-weight: 600; }
+  #ftueMsg { background: rgba(36,38,31,.94); }
+
+  /* sheets: white surface, 28 top radius, close button is an icon */
+  .sheet { background: var(--sheet); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: var(--e2); }
+  .sheet h2 { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+  .sheet-close { background: var(--surface); }
+  .sheet-close .ic { width: 22px; height: 22px; }
+  .sheet .row { min-height: 56px; border-bottom: 1px solid var(--line); gap: 12px; }
+  .sheet .row .lab { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .sheet .row .lab.danger { color: var(--danger); }
+  .sheet .row .lab.danger .rowic { color: var(--danger); }
+  .sheet .row.stack { flex-wrap: wrap; row-gap: 10px; padding-bottom: 14px; }
+  .sheet .row.stack .chips { flex: 1 1 100%; gap: 6px; }
+  .sheet .row.stack .chip { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 5px; padding: 10px 4px; font-size: 13px; min-height: 58px; }
+  .sheet .row.stack .chip .ic { width: 20px; height: 20px; }
+  .sheet .chip { border-radius: 14px; background: var(--surface); }
+  .sheet .chip.on { background: var(--accent); color: #fff; }
+  #photoSizes .chip { flex-direction: row; gap: 7px; padding: 12px 14px; }
+  .sheet .toggle { background: #d5d8d1; }
+  html.dark .sheet .toggle:not(.on) { background: #3a3c42; }
+  /* dark mode: the lighter sage needs dark text, not white (contrast) */
+  html.dark .sheet .buy, html.dark .reward-card .buy, html.dark #btnNext, html.dark .sheet .chip.on,
+  html.dark #giftStrip button, html.dark .scard .newtag, html.dark .cat-chip.on { color: #14211a; }
+  html.dark #settingsSheet .row:not(.prow) > .buy { color: var(--ink); }
+  html.dark #settingsSheet .row > .buy.danger { color: var(--danger); }
+  html.dark .sheet .chips .ad-get { color: var(--ink); }
+  html.dark .sheet .buy:disabled { color: var(--ink-soft); }
+  .sheet .buy { border-radius: 16px; font-weight: 700; }
+  .sheet .buy:disabled { background: var(--line); color: var(--ink-soft); }
+  /* settings action rows are quiet secondary buttons, not five green slabs */
+  #settingsSheet .row:not(.prow) > .buy { background: var(--surface); color: var(--ink); min-height: 44px; padding: 10px 16px; font-size: 14px; border-radius: 14px; }
+  #settingsSheet .row > .buy.danger { background: color-mix(in srgb, var(--danger) 12%, var(--sheet)); color: var(--danger); }
+  .pgrp { color: var(--ink-soft); }
+  .sheet-ico { width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; }
+  .sheet-ico .ic { width: 34px; height: 34px; }
+
+  /* shop */
+  .upsell-art { height: auto; max-height: 170px; object-fit: cover; }
+  .sheet .row.upsell { background: var(--accent-soft); border-radius: 20px; }
+  .shoplab { display: grid !important; grid-template-columns: 30px auto; column-gap: 10px; row-gap: 2px; align-items: center; }
+  .shoplab .ri { grid-row: 1 / 3; width: 30px; flex: none; }
+  .shoplab .ri .ticon { width: 30px; height: 30px; }
+  .shoplab .own { justify-self: start; font-size: 12px; padding: 2px 8px; font-weight: 700; }
+  .sheet .chips .buy { padding: 12px 14px; min-height: 48px; font-size: 14px; gap: 6px; }
+  .sheet .chips .ad-get { min-width: 96px; background: var(--surface); color: var(--ink); }
+  .sheet .chips .ad-get .ic { width: 18px; height: 18px; color: var(--accent); }
+  .sheet .chips .buy:not(.ad-get) { min-width: 68px; }
+  .sheet .chips .buy .coin { width: 16px; height: 16px; }
+  #storeSheet .row { align-items: center; }
+
+  /* reward card */
+  .reward-card { background: var(--sheet); backdrop-filter: none; box-shadow: var(--e2); border-radius: 28px; }
+  .reward-icon { color: var(--gold); }
+  .reward-icon img { width: 84px; height: 84px; object-fit: contain; display: block; margin: 0 auto; }
+  .reward-icon .ic { width: 72px; height: 72px; }
+  .reward-icon.glyph { color: var(--gold); }
+  .reward-card h2 { font-weight: 700; }
+  .reward-total { display: inline-flex; align-items: center; gap: 8px; }
+  .reward-total .cdot { border: 1px solid var(--line); }
+
+  /* win panel: Next is the action */
+  #winPanel { background: var(--sheet); backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: 28px 28px 0 0; box-shadow: 0 -10px 40px rgba(20,22,18,.18); }
+  #winPanel h2 { font-size: 26px; font-weight: 700; letter-spacing: -.01em; }
+  #winReward { display: flex; align-items: center; justify-content: center; gap: 4px; }
+  #winPanel .actions button { padding: 14px 10px; font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 4px; }
+  #btnNext { flex: 1.7 !important; }
+  #btnNext .ic { width: 18px; height: 18px; }
+  #btnShare, #btnHome { background: var(--surface); color: var(--ink); }
+  html.dark #btnShare, html.dark #btnHome { color: var(--ink); }
+  #btnReplay { background: var(--surface); }
+  #winThumb { background: var(--surface); }
+
+  /* search + empty states */
+  #searchClear { background: none; width: 34px; height: 34px; display: none; }
+  #searchBox.has-text #searchClear { display: grid; place-items: center; }
+  #searchClear .ic { width: 22px; height: 22px; }
+  #searchEmpty .big .ic { width: 44px; height: 44px; }
+  .scard.create-card .big .ic, .ccirc .cir .ic { width: 28px; height: 28px; color: var(--accent); }
+  .scard .del .ic { width: 12px; height: 12px; }
+  .scard .watch-pill .ic { width: 16px; height: 16px; color: var(--accent); }
+  .scard .nm .ic { color: var(--accent); }
+
+  /* ===================== Home grid (docs/HOME_GRID_DESIGN_V2.md, option C) =====================
+     Compact lobby (hero, daily gift, category circles) + chips that appear once the circles
+     scroll away + ONE virtual 2/3/4-column grid of square picture cards. Classes hg-*. */
+  #gallery header { padding: calc(var(--safe-top) + 6px) 12px 8px; gap: 8px; }
+  #gallery .head-right { gap: 8px; flex: 0 0 auto; }
+  #gallery .head-btn, #galleryCoins, #btnAdFree { position: relative; height: 40px; }
+  #gallery .head-btn::before, #galleryCoins::before, #btnAdFree::before { content: ''; position: absolute; inset: -4px; }  /* 48 dp hit area */
+  #btnSearch { flex: 1 1 auto; min-width: 40px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 12px;
+    background: var(--surface); border-color: transparent; box-shadow: none; color: var(--ink-soft); font-size: 15px; font-weight: 600; overflow: hidden; }
+  #btnSearch svg { color: var(--ink); }
+  #btnWall { width: 40px; padding: 0; justify-content: center; background: var(--surface); border-color: transparent; box-shadow: none; }
+  #btnWall span { display: none; }
+  #galleryCoins { padding: 0 13px 0 10px; box-shadow: none; }
+  @media (max-width: 359px) {
+    #btnSearch { flex: none; width: 40px; padding: 0; justify-content: center; }
+    #btnSearch span { display: none; }
+    #gallery header { justify-content: space-between; }
+  }
+
+  /* ADFREE BUTTON (swap point): the whole look of the crossed-out "Ads" control. To replace the
+     design, change this block and the <button id="btnAdFree"> markup in the header; behaviour is
+     wireAdFreeBtn() in app.js (Upsell.open('chip')). */
+  #btnAdFree { flex: none; display: grid; place-items: center; padding: 0 13px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--line); color: var(--ink);
+    font: 800 13px var(--font); letter-spacing: .1em; text-indent: .1em; }
+  #btnAdFree[hidden] { display: none; }
+  #btnAdFree::after { content: ""; position: absolute; left: 7px; right: 7px; top: 50%; height: 1.75px; margin-top: -1px;
+    border-radius: 2px; background: var(--terracotta); transform: rotate(-22deg); }
+  #btnAdFree:active { transform: scale(.96); }
+  /* end ADFREE BUTTON */
+
+  #homeBody { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  #homeScroll { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    padding-bottom: calc(var(--safe-bottom) + 28px); }
+  #homeScroll::-webkit-scrollbar { display: none; }
+  #shelves { flex: none; }
+
+  /* compact lobby */
+  #heroWrap { padding: 0 12px; }
+  #heroCar { border-radius: 22px; box-shadow: none; aspect-ratio: 388 / 168; background: var(--surface); }
+  #heroTrack { height: 100%; }
+  .hero-slide { height: 100%; min-height: 0; padding: 0; }
+  .hero-slide::before { background: linear-gradient(180deg, rgba(20,22,18,0) 34%, rgba(20,22,18,.74) 100%); }
+  .hero-bg img { flex: 1 1 0; width: 0; height: 100%; object-fit: cover; object-position: 50% 62%; display: block; }
+  .hero-bg img + img { border-left: 1px solid rgba(255,255,255,.14); }
+  .hero-info { position: absolute; left: 16px; right: 16px; bottom: 13px; width: auto; z-index: 3;
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 12px; }
+  .hero-info > .hero-label, .hero-info > .hero-name, .hero-info > .hero-sub { flex: 1 1 100%; }
+  .hero-label { font-size: 11px; }
+  .hero-name { font-size: 22px; margin-top: 2px; font-weight: 800; }
+  .hero-sub { font-size: 13px; margin-top: 2px; }
+  .hero-go { position: absolute; right: 0; bottom: 0; margin: 0; padding: 0 16px; height: 36px; align-items: center; font-size: 14px; }
+  .hero-info > .hero-name, .hero-info > .hero-sub { padding-right: 96px; }
+  #heroDots { top: 12px; bottom: auto; right: 14px; left: auto; justify-content: flex-end; }
+  #giftStrip { margin: 10px 12px 0; height: 46px; padding: 0 8px 0 10px; border-radius: 16px; gap: 10px;
+    background: var(--surface); border: none; box-shadow: none; }
+  #giftStrip .giftic { width: 30px; height: 30px; border-radius: 50%; background: var(--card); flex: none; }
+  #giftStrip .giftic .ic { width: 18px; height: 18px; }
+  #giftStrip .grow { min-width: 0; display: flex; flex-direction: column; justify-content: center; line-height: 1.2; font-size: 14px; }
+  #giftStrip .grow > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #giftStrip .dots { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  #giftStrip .dots i.rest { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 8px 0 8px 0; transform: rotate(0deg); }
+  #giftStrip button { height: 32px; padding: 0 13px; flex: none; }
+  #catCircles { gap: 10px; padding: 12px 12px 4px; }
+  .ccirc { width: 60px; }
+  .ccirc .cir { width: 56px; height: 56px; box-shadow: none; border: 1px solid var(--line); }
+  .ccirc .cir img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ccirc .lbl { margin-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ccirc.on .cir { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+  .ccirc.on .lbl { color: var(--ink); font-weight: 800; }
+  @media (min-width: 600px) {
+    #heroCar { aspect-ratio: auto; height: 240px; }
+    .hero-name { font-size: 26px; }
+  }
+
+  /* chips: not in the flow; slide in under the top bar once the circles have scrolled away */
+  #homeChips { position: absolute; left: 0; right: 0; top: 0; z-index: 4; height: 56px; padding: 10px 12px; display: flex; gap: 8px;
+    overflow-x: auto; scrollbar-width: none; background: var(--bg); border-bottom: 1px solid var(--line);
+    transform: translateY(-101%); opacity: 0; pointer-events: none; transition: transform .16s ease-out, opacity .16s linear; }
+  #homeChips::-webkit-scrollbar { display: none; }
+  #homeChips.stuck { transform: none; opacity: 1; pointer-events: auto; }
+  .hg-chip { flex: none; height: 36px; padding: 0 15px; border-radius: 999px; background: var(--surface); color: var(--ink);
+    font-weight: 700; font-size: 14px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+  .hg-chip.on { background: var(--ink); color: var(--bg); }
+  .hg-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--terracotta); }
+
+  /* the grid: fixed geometry, pooled cards positioned with transform */
+  .hg-grid { position: relative; margin: 8px 12px 0; contain: layout style; }
+  .hg-card { position: absolute; left: 0; top: 0; padding: 0; border-radius: 18px; overflow: hidden; background: var(--surface);
+    contain: strict; display: block; text-align: left; }
+  .hg-card[hidden] { display: none; }
+  .hg-card > img, .hg-card > canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .hg-card > canvas { image-rendering: pixelated; }
+  .hg-card > img { opacity: 0; transition: opacity .18s linear; -webkit-user-drag: none; }
+  .hg-card > img.on { opacity: 1; }
+  .hg-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(20,22,18,.10); pointer-events: none; }
+  .hg-card:active { filter: brightness(.96); }
+  .hg-card:focus-visible, .hg-break:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .hg-tag { position: absolute; left: 8px; top: 8px; height: 22px; padding: 0 9px; border-radius: 999px; z-index: 1;
+    font: 800 11px/22px var(--font); letter-spacing: .05em; text-transform: uppercase; background: var(--accent); color: #fff; }
+  .hg-tag.today { background: #24261f; }
+  .hg-tag.event { background: #fff; color: var(--terracotta); box-shadow: var(--e1); }
+  .hg-tag[hidden], .hg-watch[hidden], .hg-prog[hidden], .hg-done[hidden], .hg-del[hidden] { display: none; }
+  .hg-watch, .hg-prog { position: absolute; left: 8px; bottom: 8px; height: 26px; border-radius: 999px; z-index: 1;
+    background: rgba(255,255,255,.96); color: #24261f; box-shadow: var(--e1);
+    display: flex; align-items: center; gap: 5px; font: 700 12px var(--font); }
+  .hg-watch { padding: 0 10px 0 4px; }
+  .hg-watch i { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; }
+  .hg-watch i::after { content: ""; border-left: 6px solid #fff; border-top: 4px solid transparent; border-bottom: 4px solid transparent; margin-left: 2px; }
+  .hg-prog { padding: 0 9px 0 4px; font-variant-numeric: tabular-nums; }
+  .hg-prog svg { width: 18px; height: 18px; transform: rotate(-90deg); }
+  .hg-prog circle { fill: none; stroke-width: 3.2; }
+  .hg-prog .tr { stroke: #e1e4dd; }
+  .hg-prog .fi { stroke: #587d60; stroke-linecap: round; }
+  .hg-done { position: absolute; right: 8px; bottom: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff;
+    display: grid; place-items: center; box-shadow: 0 0 0 2px #fff; z-index: 1; }
+  .hg-done .ic { width: 14px; height: 14px; }
+  .hg-del { position: absolute; right: 6px; top: 6px; width: 28px; height: 28px; border-radius: 50%; z-index: 2; background: rgba(255,255,255,.96); color: #24261f;
+    display: grid; place-items: center; box-shadow: var(--e1); }
+  .hg-del .ic { width: 12px; height: 12px; }
+  .hg-card.create { background: var(--accent-soft); display: grid; place-items: center; align-content: center; gap: 8px;
+    font-weight: 800; font-size: 14px; color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+  .hg-card.create::after { display: none; }
+  .hg-card.create .ic { width: 30px; height: 30px; }
+  html.dark .hg-card.create { color: #a9c4ae; }
+  .hg-card.wiggle > img, .hg-card.wiggle > canvas { animation: thumbwiggle 1.5s ease-in-out; transform-origin: 50% 88%; }
+  /* collection banner: one fixed-height row between grid rows (chip All) */
+  .hg-break { position: absolute; left: 0; top: 0; width: 100%; height: 92px; border-radius: 18px; background: var(--surface);
+    display: flex; align-items: center; gap: 14px; padding: 0 12px 0 14px; text-align: left; contain: strict; }
+  .hg-break .fan { flex: none; position: relative; width: 112px; height: 68px; }
+  .hg-break .fan img { position: absolute; top: 2px; width: 64px; height: 64px; border-radius: 12px; object-fit: cover; background: var(--chipbg); box-shadow: 0 0 0 2px var(--surface); }
+  .hg-break .fan img:nth-child(1) { left: 0; z-index: 3; }
+  .hg-break .fan img:nth-child(2) { left: 24px; z-index: 2; }
+  .hg-break .fan img:nth-child(3) { left: 48px; z-index: 1; }
+  .hg-break .tx { flex: 1; min-width: 0; display: block; }
+  .hg-break .ov { display: block; color: var(--ink-soft); font: 800 10.5px var(--font); letter-spacing: .09em; text-transform: uppercase; }
+  .hg-break b { display: block; font: 800 17px/1.2 var(--font); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .hg-break .sb { display: block; font: 600 12.5px/1.3 var(--font); color: var(--ink-soft); margin-top: 1px; }
+  .hg-break .go { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--card); display: grid; place-items: center; transform: scaleX(-1); }
+  .hg-break .go .ic { width: 18px; height: 18px; }
+  .hg-break:active { filter: brightness(.97); }
+  .hg-end { padding: 26px 12px 6px; text-align: center; font-weight: 600; font-size: 13px; color: var(--ink-soft); }
+  @media (prefers-reduced-motion: reduce) {
+    .hg-card > img { transition: none; }
+    #homeChips { transition: none; }
+  }
 </style>
 </head>
 <body>
+<!-- icon-sprite:start -->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<symbol id="i-arrow-counter-clockwise" viewBox="0 0 256 256"><path d="M228,128a100,100,0,0,1-98.66,100H128a99.39,99.39,0,0,1-68.62-27.29,12,12,0,0,1,16.48-17.45,76,76,0,1,0-1.57-109c-.13.13-.25.25-.39.37L54.89,92H72a12,12,0,0,1,0,24H24a12,12,0,0,1-12-12V56a12,12,0,0,1,24,0V76.72L57.48,57.06A100,100,0,0,1,228,128Z"/></symbol>
+<symbol id="i-bell-simple" viewBox="0 0 256 256"><path d="M225.29,165.93C216.61,151,212,129.57,212,104a84,84,0,0,0-168,0c0,25.58-4.59,47-13.27,61.93A20.08,20.08,0,0,0,30.66,186,19.77,19.77,0,0,0,48,196H208a19.77,19.77,0,0,0,17.31-10A20.08,20.08,0,0,0,225.29,165.93ZM54.66,172C63.51,154,68,131.14,68,104a60,60,0,0,1,120,0c0,27.13,4.48,50,13.33,68ZM172,224a12,12,0,0,1-12,12H96a12,12,0,0,1,0-24h64A12,12,0,0,1,172,224Z"/></symbol>
+<symbol id="i-bell-simple-fill" viewBox="0 0 256 256"><path d="M168,224a8,8,0,0,1-8,8H96a8,8,0,1,1,0-16h64A8,8,0,0,1,168,224Zm53.81-48.06C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H208a16,16,0,0,0,13.8-24.06Z"/></symbol>
+<symbol id="i-camera" viewBox="0 0 256 256"><path d="M208,52H182.42L170,33.34A12,12,0,0,0,160,28H96a12,12,0,0,0-10,5.34L73.57,52H48A28,28,0,0,0,20,80V192a28,28,0,0,0,28,28H208a28,28,0,0,0,28-28V80A28,28,0,0,0,208,52Zm4,140a4,4,0,0,1-4,4H48a4,4,0,0,1-4-4V80a4,4,0,0,1,4-4H80a12,12,0,0,0,10-5.34L102.42,52h51.15L166,70.66A12,12,0,0,0,176,76h32a4,4,0,0,1,4,4ZM128,84a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,84Zm0,72a24,24,0,1,1,24-24A24,24,0,0,1,128,156Z"/></symbol>
+<symbol id="i-caret-left" viewBox="0 0 256 256"><path d="M168.49,199.51a12,12,0,0,1-17,17l-80-80a12,12,0,0,1,0-17l80-80a12,12,0,0,1,17,17L97,128Z"/></symbol>
+<symbol id="i-caret-right" viewBox="0 0 256 256"><path d="M184.49,136.49l-80,80a12,12,0,0,1-17-17L159,128,87.51,56.49a12,12,0,1,1,17-17l80,80A12,12,0,0,1,184.49,136.49Z"/></symbol>
+<symbol id="i-chat-circle-text" viewBox="0 0 256 256"><path d="M172,108a12,12,0,0,1-12,12H96a12,12,0,0,1,0-24h64A12,12,0,0,1,172,108Zm-12,28H96a12,12,0,0,0,0,24h64a12,12,0,0,0,0-24Zm76-8A108,108,0,0,1,78.77,224.15L46.34,235A20,20,0,0,1,21,209.66l10.81-32.43A108,108,0,1,1,236,128Zm-24,0A84,84,0,1,0,55.27,170.06a12,12,0,0,1,1,9.81l-9.93,29.79,29.79-9.93a12.1,12.1,0,0,1,3.8-.62,12,12,0,0,1,6,1.62A84,84,0,0,0,212,128Z"/></symbol>
+<symbol id="i-check" viewBox="0 0 256 256"><path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"/></symbol>
+<symbol id="i-circles-three" viewBox="0 0 256 256"><path d="M176,76a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,76Zm-48,24a24,24,0,1,1,24-24A24,24,0,0,1,128,100Zm60,24a48,48,0,1,0,48,48A48.05,48.05,0,0,0,188,124Zm0,72a24,24,0,1,1,24-24A24,24,0,0,1,188,196ZM68,124a48,48,0,1,0,48,48A48.05,48.05,0,0,0,68,124Zm0,72a24,24,0,1,1,24-24A24,24,0,0,1,68,196Z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 256 256"><path d="M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Zm68-84a12,12,0,0,1-12,12H128a12,12,0,0,1-12-12V72a12,12,0,0,1,24,0v44h44A12,12,0,0,1,196,128Z"/></symbol>
+<symbol id="i-download-simple" viewBox="0 0 256 256"><path d="M228,144v64a12,12,0,0,1-12,12H40a12,12,0,0,1-12-12V144a12,12,0,0,1,24,0v52H204V144a12,12,0,0,1,24,0Zm-108.49,8.49a12,12,0,0,0,17,0l40-40a12,12,0,0,0-17-17L140,115V32a12,12,0,0,0-24,0v83L96.49,95.51a12,12,0,0,0-17,17Z"/></symbol>
+<symbol id="i-drop" viewBox="0 0 256 256"><path d="M134.88,6.17a12,12,0,0,0-13.76,0,259,259,0,0,0-42.18,39C50.85,77.43,36,111.62,36,144a92,92,0,0,0,184,0C220,66.64,138.36,8.6,134.88,6.17ZM128,212a68.07,68.07,0,0,1-68-68c0-33.31,20-63.37,36.7-82.71A249.35,249.35,0,0,1,128,31.11a249.35,249.35,0,0,1,31.3,30.18C176,80.63,196,110.69,196,144A68.07,68.07,0,0,1,128,212Zm49.62-52.4a52,52,0,0,1-34,34,12.2,12.2,0,0,1-3.6.55,12,12,0,0,1-3.6-23.45,28,28,0,0,0,18.32-18.32,12,12,0,0,1,22.9,7.2Z"/></symbol>
+<symbol id="i-flame" viewBox="0 0 256 256"><path d="M176.69,48.72a225,225,0,0,0-42.52-35,12,12,0,0,0-12.34,0,225,225,0,0,0-42.52,35C51,78.47,36,111.42,36,144a92,92,0,0,0,184,0C220,111.42,205,78.47,176.69,48.72ZM100,184c0-13.33,5.53-26.26,16.45-38.45A93,93,0,0,1,128,134.72a93,93,0,0,1,11.55,10.83C150.47,157.74,156,170.67,156,184a28,28,0,0,1-56,0Zm79.84,3.94c.09-1.3.16-2.61.16-3.94,0-46.26-44-73.17-45.83-74.29a12,12,0,0,0-12.34,0C120,110.83,76,137.74,76,184c0,1.33.07,2.64.16,3.94A67.68,67.68,0,0,1,60,144c0-26.52,12.21-52.86,36.28-78.3A213.07,213.07,0,0,1,128,38.39C145.82,50.86,196,90.71,196,144A67.68,67.68,0,0,1,179.84,187.94Z"/></symbol>
+<symbol id="i-frame-corners" viewBox="0 0 256 256"><path d="M140,88a12,12,0,0,1,12-12h32a12,12,0,0,1,12,12v32a12,12,0,0,1-24,0V100H152A12,12,0,0,1,140,88ZM72,180h32a12,12,0,0,0,0-24H84V136a12,12,0,0,0-24,0v32A12,12,0,0,0,72,180ZM236,56V200a20,20,0,0,1-20,20H40a20,20,0,0,1-20-20V56A20,20,0,0,1,40,36H216A20,20,0,0,1,236,56Zm-24,4H44V196H212Z"/></symbol>
+<symbol id="i-gift" viewBox="0 0 256 256"><path d="M216,68H190.06A33.82,33.82,0,0,0,196,49.69,36.62,36.62,0,0,0,158.31,12,33.44,33.44,0,0,0,134,23.25a54.65,54.65,0,0,0-6,8.3,54.65,54.65,0,0,0-6-8.3A33.44,33.44,0,0,0,97.69,12,36.62,36.62,0,0,0,60,49.69,33.82,33.82,0,0,0,65.94,68H40A20,20,0,0,0,20,88v32a20,20,0,0,0,16,19.6V200a20,20,0,0,0,20,20H200a20,20,0,0,0,20-20V139.6A20,20,0,0,0,236,120V88A20,20,0,0,0,216,68Zm-4,48H140V92h72ZM152,39.17A9.59,9.59,0,0,1,159,36h.35A12.62,12.62,0,0,1,172,49,9.59,9.59,0,0,1,168.83,56c-6.9,6.12-18.25,9.26-27.63,10.76C142.7,57.42,145.84,46.07,152,39.17ZM87.7,39.7A12.8,12.8,0,0,1,96.61,36H97A9.59,9.59,0,0,1,104,39.17c6.12,6.9,9.26,18.24,10.75,27.61C105.45,65.27,94,62.13,87.17,56A9.59,9.59,0,0,1,84,49,12.72,12.72,0,0,1,87.7,39.7ZM44,92h72v24H44Zm16,48h56v56H60Zm80,56V140h56v56Z"/></symbol>
+<symbol id="i-gift-fill" viewBox="0 0 256 256"><path d="M216,72H180.92c.39-.33.79-.65,1.17-1A29.53,29.53,0,0,0,192,49.57,32.62,32.62,0,0,0,158.44,16,29.53,29.53,0,0,0,137,25.91a54.94,54.94,0,0,0-9,14.48,54.94,54.94,0,0,0-9-14.48A29.53,29.53,0,0,0,97.56,16,32.62,32.62,0,0,0,64,49.57,29.53,29.53,0,0,0,73.91,71c.38.33.78.65,1.17,1H40A16,16,0,0,0,24,88v32a16,16,0,0,0,16,16v64a16,16,0,0,0,16,16h60a4,4,0,0,0,4-4V120H40V88h80v32h16V88h80v32H136v92a4,4,0,0,0,4,4h60a16,16,0,0,0,16-16V136a16,16,0,0,0,16-16V88A16,16,0,0,0,216,72ZM84.51,59a13.69,13.69,0,0,1-4.5-10A16.62,16.62,0,0,1,96.59,32h.49a13.69,13.69,0,0,1,10,4.5c8.39,9.48,11.35,25.2,12.39,34.92C109.71,70.39,94,67.43,84.51,59Zm87,0c-9.49,8.4-25.24,11.36-35,12.4C137.7,60.89,141,45.5,149,36.51a13.69,13.69,0,0,1,10-4.5h.49A16.62,16.62,0,0,1,176,49.08,13.69,13.69,0,0,1,171.49,59Z"/></symbol>
+<symbol id="i-hand-pointing-fill" viewBox="0 0 256 256"><path d="M224,104v50.93c0,46.2-36.85,84.55-83,85.06A83.71,83.71,0,0,1,80.6,215.4C58.79,192.33,34.15,136,34.15,136a16,16,0,0,1,6.53-22.23c7.66-4,17.1-.84,21.4,6.62l21,36.44a6.09,6.09,0,0,0,6,3.09l.12,0A8.19,8.19,0,0,0,96,151.74V32a16,16,0,0,1,16.77-16c8.61.4,15.23,7.82,15.23,16.43V104a8,8,0,0,0,8.53,8,8.17,8.17,0,0,0,7.47-8.25V88a16,16,0,0,1,16.77-16c8.61.4,15.23,7.82,15.23,16.43V112a8,8,0,0,0,8.53,8,8.17,8.17,0,0,0,7.47-8.25v-7.28c0-8.61,6.62-16,15.23-16.43A16,16,0,0,1,224,104Z"/></symbol>
+<symbol id="i-hand-tap" viewBox="0 0 256 256"><path d="M228,156v36c0,13.85-1.63,26.52-4.58,35.68a12,12,0,1,1-22.84-7.36c2.14-6.65,3.42-17.24,3.42-28.32V156a8,8,0,0,0-16,0v4a12,12,0,0,1-24,0V140a8,8,0,0,0-16,0v12a12,12,0,0,1-24,0V84a8,8,0,0,0-16,0V192a12,12,0,0,1-22.18,6.34l-18.68-30-.21-.34A8,8,0,0,0,53,175.92L78.27,217.8a12,12,0,0,1-20.56,12.39l-25.31-42-.12-.2A32,32,0,0,1,84,150.83V84a32,32,0,0,1,64,0v25a32,32,0,0,1,36.78,17A32,32,0,0,1,228,156ZM56,96A12,12,0,0,0,68,84a48,48,0,0,1,96,0,12,12,0,0,0,24,0A72,72,0,0,0,44,84,12,12,0,0,0,56,96Z"/></symbol>
+<symbol id="i-image" viewBox="0 0 256 256"><path d="M144,96a16,16,0,1,1,16,16A16,16,0,0,1,144,96Zm92-40V200a20,20,0,0,1-20,20H40a20,20,0,0,1-20-20V56A20,20,0,0,1,40,36H216A20,20,0,0,1,236,56ZM44,60v79.72l33.86-33.86a20,20,0,0,1,28.28,0L147.31,147l17.18-17.17a20,20,0,0,1,28.28,0L212,149.09V60Zm0,136H162.34L92,125.66l-48,48Zm168,0V183l-33.37-33.37L164.28,164l32,32Z"/></symbol>
+<symbol id="i-info" viewBox="0 0 256 256"><path d="M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z"/></symbol>
+<symbol id="i-lock-simple-fill" viewBox="0 0 256 256"><path d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96Z"/></symbol>
+<symbol id="i-magnifying-glass" viewBox="0 0 256 256"><path d="M232.49,215.51,185,168a92.12,92.12,0,1,0-17,17l47.53,47.54a12,12,0,0,0,17-17ZM44,112a68,68,0,1,1,68,68A68.07,68.07,0,0,1,44,112Z"/></symbol>
+<symbol id="i-magnifying-glass-minus" viewBox="0 0 256 256"><path d="M156,112a12,12,0,0,1-12,12H80a12,12,0,0,1,0-24h64A12,12,0,0,1,156,112Zm76.49,120.49a12,12,0,0,1-17,0L168,185a92.12,92.12,0,1,1,17-17l47.54,47.53A12,12,0,0,1,232.49,232.49ZM112,180a68,68,0,1,0-68-68A68.08,68.08,0,0,0,112,180Z"/></symbol>
+<symbol id="i-magnifying-glass-plus" viewBox="0 0 256 256"><path d="M156,112a12,12,0,0,1-12,12H124v20a12,12,0,0,1-24,0V124H80a12,12,0,0,1,0-24h20V80a12,12,0,0,1,24,0v20h20A12,12,0,0,1,156,112Zm76.49,120.49a12,12,0,0,1-17,0L168,185a92.12,92.12,0,1,1,17-17l47.54,47.53A12,12,0,0,1,232.49,232.49ZM112,180a68,68,0,1,0-68-68A68.08,68.08,0,0,0,112,180Z"/></symbol>
+<symbol id="i-moon" viewBox="0 0 256 256"><path d="M236.37,139.4a12,12,0,0,0-12-3A84.07,84.07,0,0,1,119.6,31.59a12,12,0,0,0-15-15A108.86,108.86,0,0,0,49.69,55.07,108,108,0,0,0,136,228a107.09,107.09,0,0,0,64.93-21.69,108.86,108.86,0,0,0,38.44-54.94A12,12,0,0,0,236.37,139.4Zm-49.88,47.74A84,84,0,0,1,68.86,69.51,84.93,84.93,0,0,1,92.27,48.29Q92,52.13,92,56A108.12,108.12,0,0,0,200,164q3.87,0,7.71-.27A84.79,84.79,0,0,1,186.49,187.14Z"/></symbol>
+<symbol id="i-moon-stars" viewBox="0 0 256 256"><path d="M244,96a12,12,0,0,1-12,12H220v12a12,12,0,0,1-24,0V108H184a12,12,0,0,1,0-24h12V72a12,12,0,0,1,24,0V84h12A12,12,0,0,1,244,96ZM144,60h4v4a12,12,0,0,0,24,0V60h4a12,12,0,0,0,0-24h-4V32a12,12,0,0,0-24,0v4h-4a12,12,0,0,0,0,24Zm75.81,90.38A12,12,0,0,1,222,162.3,100,100,0,1,1,93.7,34a12,12,0,0,1,15.89,13.6A85.12,85.12,0,0,0,108,64a84.09,84.09,0,0,0,84,84,85.22,85.22,0,0,0,16.37-1.59A12,12,0,0,1,219.81,150.38ZM190,172A108.13,108.13,0,0,1,84,66,76,76,0,1,0,190,172Z"/></symbol>
+<symbol id="i-music-notes" viewBox="0 0 256 256"><path d="M215.38,14.54a12,12,0,0,0-10.29-2.18l-128,32A12,12,0,0,0,68,56V159.35A40,40,0,1,0,92,196V113.37l104-26v40A40,40,0,1,0,220,164V24A12,12,0,0,0,215.38,14.54ZM52,212a16,16,0,1,1,16-16A16,16,0,0,1,52,212ZM92,88.63V65.37l104-26V62.63ZM180,180a16,16,0,1,1,16-16A16,16,0,0,1,180,180Z"/></symbol>
+<symbol id="i-play-circle-fill" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm40.55,110.58-52,36A8,8,0,0,1,104,164V92a8,8,0,0,1,12.55-6.58l52,36a8,8,0,0,1,0,13.16Z"/></symbol>
+<symbol id="i-plus-circle-fill" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.13,104.13,0,0,0,128,24Zm40,112H136v32a8,8,0,0,1-16,0V136H88a8,8,0,0,1,0-16h32V88a8,8,0,0,1,16,0v32h32a8,8,0,0,1,0,16Z"/></symbol>
+<symbol id="i-shield-check" viewBox="0 0 256 256"><path d="M208,36H48A20,20,0,0,0,28,56v56c0,54.29,26.32,87.22,48.4,105.29,23.71,19.39,47.44,26,48.44,26.29a12.1,12.1,0,0,0,6.32,0c1-.28,24.73-6.9,48.44-26.29,22.08-18.07,48.4-51,48.4-105.29V56A20,20,0,0,0,208,36Zm-4,76c0,35.71-13.09,64.69-38.91,86.15A126.28,126.28,0,0,1,128,219.38a126.14,126.14,0,0,1-37.09-21.23C65.09,176.69,52,147.71,52,112V60H204ZM79.51,144.49a12,12,0,1,1,17-17L112,143l47.51-47.52a12,12,0,0,1,17,17l-56,56a12,12,0,0,1-17,0Z"/></symbol>
+<symbol id="i-sliders-horizontal" viewBox="0 0 256 256"><path d="M40,92H70.06a36,36,0,0,0,67.88,0H216a12,12,0,0,0,0-24H137.94a36,36,0,0,0-67.88,0H40a12,12,0,0,0,0,24Zm64-24A12,12,0,1,1,92,80,12,12,0,0,1,104,68Zm112,96H201.94a36,36,0,0,0-67.88,0H40a12,12,0,0,0,0,24h94.06a36,36,0,0,0,67.88,0H216a12,12,0,0,0,0-24Zm-48,24a12,12,0,1,1,12-12A12,12,0,0,1,168,188Z"/></symbol>
+<symbol id="i-sparkle" viewBox="0 0 256 256"><path d="M199,125.31l-49.88-18.39L130.69,57a19.92,19.92,0,0,0-37.38,0L74.92,106.92,25,125.31a19.92,19.92,0,0,0,0,37.38l49.88,18.39L93.31,231a19.92,19.92,0,0,0,37.38,0l18.39-49.88L199,162.69a19.92,19.92,0,0,0,0-37.38Zm-63.38,35.16a12,12,0,0,0-7.11,7.11L112,212.28l-16.47-44.7a12,12,0,0,0-7.11-7.11L43.72,144l44.7-16.47a12,12,0,0,0,7.11-7.11L112,75.72l16.47,44.7a12,12,0,0,0,7.11,7.11L180.28,144ZM140,40a12,12,0,0,1,12-12h12V16a12,12,0,0,1,24,0V28h12a12,12,0,0,1,0,24H188V64a12,12,0,0,1-24,0V52H152A12,12,0,0,1,140,40ZM252,88a12,12,0,0,1-12,12h-4v4a12,12,0,0,1-24,0v-4h-4a12,12,0,0,1,0-24h4V72a12,12,0,0,1,24,0v4h4A12,12,0,0,1,252,88Z"/></symbol>
+<symbol id="i-speaker-high" viewBox="0 0 256 256"><path d="M157.27,21.22a12,12,0,0,0-12.64,1.31L75.88,76H32A20,20,0,0,0,12,96v64a20,20,0,0,0,20,20H75.88l68.75,53.47A12,12,0,0,0,164,224V32A12,12,0,0,0,157.27,21.22ZM36,100H68v56H36Zm104,99.46L92,162.13V93.87l48-37.33ZM212,128a44,44,0,0,1-11,29.11,12,12,0,1,1-18-15.88,20,20,0,0,0,0-26.43,12,12,0,0,1,18-15.86A43.94,43.94,0,0,1,212,128Zm40,0a83.87,83.87,0,0,1-21.39,56,12,12,0,0,1-17.89-16,60,60,0,0,0,0-80,12,12,0,1,1,17.88-16A83.87,83.87,0,0,1,252,128Z"/></symbol>
+<symbol id="i-sun" viewBox="0 0 256 256"><path d="M116,36V20a12,12,0,0,1,24,0V36a12,12,0,0,1-24,0Zm80,92a68,68,0,1,1-68-68A68.07,68.07,0,0,1,196,128Zm-24,0a44,44,0,1,0-44,44A44.05,44.05,0,0,0,172,128ZM51.51,68.49a12,12,0,1,0,17-17l-12-12a12,12,0,0,0-17,17Zm0,119-12,12a12,12,0,0,0,17,17l12-12a12,12,0,1,0-17-17ZM196,72a12,12,0,0,0,8.49-3.51l12-12a12,12,0,0,0-17-17l-12,12A12,12,0,0,0,196,72Zm8.49,115.51a12,12,0,0,0-17,17l12,12a12,12,0,0,0,17-17ZM48,128a12,12,0,0,0-12-12H20a12,12,0,0,0,0,24H36A12,12,0,0,0,48,128Zm80,80a12,12,0,0,0-12,12v16a12,12,0,0,0,24,0V220A12,12,0,0,0,128,208Zm108-92H220a12,12,0,0,0,0,24h16a12,12,0,0,0,0-24Z"/></symbol>
+<symbol id="i-sun-horizon" viewBox="0 0 256 256"><path d="M240,148H203.89c.07-1.33.11-2.66.11-4a76,76,0,0,0-152,0c0,1.34,0,2.67.11,4H16a12,12,0,0,0,0,24H240a12,12,0,0,0,0-24ZM76,144a52,52,0,0,1,104,0c0,1.34-.07,2.67-.17,4H76.17C76.07,146.67,76,145.34,76,144Zm144,56a12,12,0,0,1-12,12H48a12,12,0,0,1,0-24H208A12,12,0,0,1,220,200ZM12.62,92.21a12,12,0,0,1,15.17-7.59l12,4a12,12,0,1,1-7.58,22.77l-12-4A12,12,0,0,1,12.62,92.21Zm56-48.41a12,12,0,1,1,22.76-7.59l4,12A12,12,0,1,1,72.62,55.8Zm140,60a12,12,0,0,1,7.59-15.18l12-4a12,12,0,0,1,7.58,22.77l-12,4a12,12,0,0,1-15.17-7.59Zm-48-55.59,4-12a12,12,0,1,1,22.76,7.59l-4,12a12,12,0,1,1-22.76-7.59Z"/></symbol>
+<symbol id="i-text-aa" viewBox="0 0 256 256"><path d="M90.86,50.89a12,12,0,0,0-21.72,0l-64,136a12,12,0,0,0,21.71,10.22L42.44,164h75.12l15.58,33.11a12,12,0,0,0,21.72-10.22ZM53.74,140,80,84.18,106.27,140ZM200,84c-13.85,0-24.77,3.86-32.45,11.48a12,12,0,1,0,16.9,17c3-3,8.26-4.52,15.55-4.52,11,0,20,7.18,20,16v4.39A47.28,47.28,0,0,0,200,124c-24.26,0-44,17.94-44,40s19.74,40,44,40a47.18,47.18,0,0,0,22-5.38A12,12,0,0,0,244,192V124C244,101.94,224.26,84,200,84Zm0,96c-11,0-20-7.18-20-16s9-16,20-16,20,7.18,20,16S211,180,200,180Z"/></symbol>
+<symbol id="i-translate" viewBox="0 0 256 256"><path d="M250.73,210.63l-56-112a12,12,0,0,0-21.46,0l-20.52,41A84.2,84.2,0,0,1,114,126.22,107.48,107.48,0,0,0,139.33,68H160a12,12,0,0,0,0-24H108V32a12,12,0,0,0-24,0V44H32a12,12,0,0,0,0,24h83.13A83.69,83.69,0,0,1,96,110.35,84,84,0,0,1,83.6,91a12,12,0,1,0-21.81,10A107.55,107.55,0,0,0,78,126.24,83.54,83.54,0,0,1,32,140a12,12,0,0,0,0,24,107.47,107.47,0,0,0,64-21.07,108.4,108.4,0,0,0,45.39,19.44l-24.13,48.26a12,12,0,1,0,21.46,10.73L151.41,196h65.17l12.68,25.36a12,12,0,1,0,21.47-10.73ZM163.41,172,184,130.83,204.58,172Z"/></symbol>
+<symbol id="i-trophy" viewBox="0 0 256 256"><path d="M232,60H212V48a12,12,0,0,0-12-12H56A12,12,0,0,0,44,48V60H24A20,20,0,0,0,4,80V96a44.05,44.05,0,0,0,44,44h.77A84.18,84.18,0,0,0,116,195.15V212H96a12,12,0,0,0,0,24h64a12,12,0,0,0,0-24H140V195.11c30.94-4.51,56.53-26.2,67-55.11h1a44.05,44.05,0,0,0,44-44V80A20,20,0,0,0,232,60ZM28,96V84H44v28c0,1.21,0,2.41.09,3.61A20,20,0,0,1,28,96Zm160,15.1c0,33.33-26.71,60.65-59.54,60.9A60,60,0,0,1,68,112V60H188ZM228,96a20,20,0,0,1-16.12,19.62c.08-1.5.12-3,.12-4.52V84h16Z"/></symbol>
+<symbol id="i-trophy-fill" viewBox="0 0 256 256"><path d="M232,64H208V48a8,8,0,0,0-8-8H56a8,8,0,0,0-8,8V64H24A16,16,0,0,0,8,80V96a40,40,0,0,0,40,40h3.65A80.13,80.13,0,0,0,120,191.61V216H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V191.58c31.94-3.23,58.44-25.64,68.08-55.58H208a40,40,0,0,0,40-40V80A16,16,0,0,0,232,64ZM48,120A24,24,0,0,1,24,96V80H48v32q0,4,.39,8ZM232,96a24,24,0,0,1-24,24h-.5a81.81,81.81,0,0,0,.5-8.9V80h24Z"/></symbol>
+<symbol id="i-upload-simple" viewBox="0 0 256 256"><path d="M228,144v64a12,12,0,0,1-12,12H40a12,12,0,0,1-12-12V144a12,12,0,0,1,24,0v52H204V144a12,12,0,0,1,24,0ZM96.49,80.49,116,61v83a12,12,0,0,0,24,0V61l19.51,19.52a12,12,0,1,0,17-17l-40-40a12,12,0,0,0-17,0l-40,40a12,12,0,1,0,17,17Z"/></symbol>
+<symbol id="i-vibrate" viewBox="0 0 256 256"><path d="M164,28H92A28,28,0,0,0,64,56V200a28,28,0,0,0,28,28h72a28,28,0,0,0,28-28V56A28,28,0,0,0,164,28Zm4,172a4,4,0,0,1-4,4H92a4,4,0,0,1-4-4V56a4,4,0,0,1,4-4h72a4,4,0,0,1,4,4Zm64-100v56a12,12,0,0,1-24,0V100a12,12,0,0,1,24,0ZM48,100v56a12,12,0,0,1-24,0V100a12,12,0,0,1,24,0Z"/></symbol>
+<symbol id="i-x" viewBox="0 0 256 256"><path d="M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z"/></symbol>
+<symbol id="i-x-circle-fill" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm37.66,130.34a8,8,0,0,1-11.32,11.32L128,139.31l-26.34,26.35a8,8,0,0,1-11.32-11.32L116.69,128,90.34,101.66a8,8,0,0,1,11.32-11.32L128,116.69l26.34-26.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></symbol>
+</svg>
+<!-- icon-sprite:end -->
 
 <div id="gallery" class="screen active">
   <header>
     <button id="btnSearch" class="head-btn" aria-label="Search paintings">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-           stroke-width="2.2" stroke-linecap="round">
-        <circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>
-      </svg><span>Search</span>
+      <svg class="ic hd" aria-hidden="true"><use href="#i-magnifying-glass"/></svg><span>Search</span>
     </button>
     <div class="head-right">
+      <!-- ADFREE BUTTON (swap point): the crossed-out "Ads" control. Markup is only this
+           button; its look is the "ADFREE BUTTON" CSS block. Click handler: wireAdFreeBtn() in app.js. -->
+      <button id="btnAdFree" aria-label="Remove ads" hidden><span>ADS</span></button>
       <button id="btnWall" class="head-btn" aria-label="My Gallery">
-        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor"
-             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="16" rx="2"/>
-          <path d="M3 15l4.5-4.5 3.5 3.5 3-3L21 16"/>
-        </svg><span>Gallery</span>
+        <svg class="ic hd" aria-hidden="true"><use href="#i-frame-corners"/></svg><span>Gallery</span>
       </button>
       <div id="galleryCoins">
         <img class="ticon" src="icons/tools/coin.png" alt="Coins" style="width:18px;height:18px">
@@ -1007,15 +1480,19 @@
       </div>
     </div>
   </header>
-  <div id="heroWrap"></div>
-  <div id="shelves"></div>
+  <div id="homeBody">
+    <div id="homeScroll">
+      <div id="heroWrap"></div>
+      <div id="shelves"></div>
+    </div>
+    <div id="homeChips" role="group" aria-label="Collections"></div>
+  </div>
 </div>
 
 <div id="wall" class="screen">
   <header id="wallHead">
     <button class="round-btn" id="btnWallBack" aria-label="Back">
-      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none"
-        stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg class="ic lg" aria-hidden="true"><use href="#i-caret-left"/></svg>
     </button>
     <div>
       <h1>My Gallery</h1>
@@ -1028,17 +1505,13 @@
 <div id="search" class="screen">
   <header id="searchHead">
     <button class="round-btn" id="btnSearchBack" aria-label="Back">
-      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none"
-        stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg class="ic lg" aria-hidden="true"><use href="#i-caret-left"/></svg>
     </button>
     <div id="searchBox">
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
-           stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>
-      </svg>
+      <svg class="ic" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>
       <input id="searchInput" type="text" autocomplete="off" autocorrect="off"
              spellcheck="false" placeholder="Search paintings">
-      <button id="searchClear" aria-label="Clear">×</button>
+      <button id="searchClear" aria-label="Clear"><svg class="ic" aria-hidden="true"><use href="#i-x-circle-fill"/></svg></button>
     </div>
   </header>
   <div id="searchBody"></div>
@@ -1047,29 +1520,29 @@
 <div id="game" class="screen">
   <canvas id="board"></canvas>
   <div id="lvlProgress"><i></i></div>
-  <div id="ftue"><div id="ftueHand">👆</div><div id="ftueMsg"></div></div>
+  <div id="ftue"><div id="ftueHand"><svg class="ic" aria-hidden="true"><use href="#i-hand-pointing-fill"/></svg></div><div id="ftueMsg"></div></div>
 
   <button class="fab" id="btnBack">
-    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg class="ic lg" aria-hidden="true"><use href="#i-caret-left"/></svg>
   </button>
   <div id="topPill">
-    <button id="darkToggle"><i>☀️</i></button>
+    <button id="darkToggle" aria-label="Dark mode"><i><svg class="ic" aria-hidden="true"><use href="#i-sun"/></svg></i></button>
     <button id="coinPill">
       <img class="ticon" src="icons/tools/coin.png" alt="Coins" style="width:20px;height:20px">
-      <span id="coinCount">0</span> <span class="plus">+</span>
+      <span id="coinCount">0</span> <span class="plus"><svg class="ic" aria-hidden="true"><use href="#i-plus-circle-fill"/></svg></span>
     </button>
   </div>
   <button class="fab" id="btnSettings">
-    <svg viewBox="0 0 24 24" width="24" height="24"><g stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></g><g fill="#6b8f71"><circle cx="9.2" cy="7" r="2.5"/><circle cx="15" cy="12" r="2.5"/><circle cx="7.4" cy="17" r="2.5"/></g></svg>
+    <svg class="ic lg" aria-hidden="true"><use href="#i-sliders-horizontal"/></svg>
   </button>
 
   <button class="fab tip-r" id="btnBomb" data-tip="Bomb — clears a circle of cells, any color">
     <img class="ticon" src="icons/tools/bomb.png" alt="Bomb">
-    <span class="lock">🔒</span>
+    <span class="lock"><svg class="ic" aria-hidden="true"><use href="#i-lock-simple-fill"/></svg></span>
   </button>
   <button class="fab tip-r" id="btnBrush" data-tip="Magic Brush — drag once to paint any color">
     <img class="ticon" src="icons/tools/brush.png" alt="Brush">
-    <span class="lock">🔒</span>
+    <span class="lock"><svg class="ic" aria-hidden="true"><use href="#i-lock-simple-fill"/></svg></span>
   </button>
   <button class="fab tip-l" id="btnBucket" data-tip="Bucket — fills a whole number area at once">
     <img class="ticon" src="icons/tools/bucket.png" alt="Bucket">
@@ -1082,10 +1555,10 @@
 
   <div id="zoomCtrls">
     <button class="zbtn tip-l" id="btnZoomIn" data-tip="Zoom in">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <svg class="ic lg" aria-hidden="true"><use href="#i-magnifying-glass-plus"/></svg>
     </button>
     <button class="zbtn tip-l" id="btnZoomOut" data-tip="Zoom out">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke-width="2.6" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <svg class="ic lg" aria-hidden="true"><use href="#i-magnifying-glass-minus"/></svg>
     </button>
   </div>
 
@@ -1106,7 +1579,7 @@
      new total, and waits to be dismissed. -->
 <div class="sheet-wrap" id="rewardSheet">
   <div class="reward-card">
-    <div class="reward-icon" id="rewardIcon">🎁</div>
+    <div class="reward-icon" id="rewardIcon"><svg class="ic" aria-hidden="true"><use href="#i-gift-fill"/></svg></div>
     <h2 id="rewardTitle">Reward added</h2>
     <p class="reward-sub" id="rewardSub"></p>
     <div class="reward-total" id="rewardTotal"></div>
@@ -1118,7 +1591,7 @@
 
 <div class="sheet-wrap" id="storeSheet">
   <div class="sheet">
-    <h2>🪙 Studio Shop</h2>
+    <h2>Studio Shop</h2>
     <div class="row upsell">
       <img class="upsell-art" src="art/ui/upsell_removeads.jpg" alt="" width="1080" height="480">
       <div>
@@ -1127,59 +1600,75 @@
       </div>
       <button class="buy" id="shopBuyAll">$4.99</button>
     </div>
-    <div class="row"><span><i class="ri">🪣</i>Bucket<b class="own" data-own="bucket"></b></span><div class="chips">
-      <button class="buy ad-get" data-adget="bucket">🎬 Watch</button>
-      <button class="buy" data-buy="bucket" data-cost="10">10 🪙</button></div></div>
-    <div class="row"><span><i class="ri">💡</i>Hint<b class="own" data-own="hint"></b></span><div class="chips">
-      <button class="buy ad-get" data-adget="hint">🎬 Watch</button>
-      <button class="buy" data-buy="hint" data-cost="8">8 🪙</button></div></div>
-    <div class="row"><span><i class="ri">💣</i>Bomb<b class="own" data-own="bomb"></b></span><div class="chips">
-      <button class="buy ad-get" data-adget="bomb">🎬 Watch</button>
-      <button class="buy" data-buy="bomb" data-cost="15">15 🪙</button></div></div>
-    <div class="row"><span><i class="ri">🖌️</i>Brush<b class="own" data-own="brush"></b></span><div class="chips">
-      <button class="buy ad-get" data-adget="brush">🎬 Watch</button>
-      <button class="buy" data-buy="brush" data-cost="15">15 🪙</button></div></div>
-    <div class="row"><span><i class="ri">🪙</i>Coins</span><div class="chips">
-      <button class="buy ad-get" data-adget="coins">🎬 Watch for 15</button></div></div>
+    <div class="row"><span class="shoplab"><i class="ri"><img class="ticon" src="icons/tools/bucket.png" alt=""></i>Bucket<b class="own" data-own="bucket"></b></span><div class="chips">
+      <button class="buy ad-get" data-adget="bucket"><svg class="ic" aria-hidden="true"><use href="#i-play-circle-fill"/></svg>Watch</button>
+      <button class="buy" data-buy="bucket" data-cost="10">10 <img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"></button></div></div>
+    <div class="row"><span class="shoplab"><i class="ri"><img class="ticon" src="icons/tools/wand.png" alt=""></i>Hint<b class="own" data-own="hint"></b></span><div class="chips">
+      <button class="buy ad-get" data-adget="hint"><svg class="ic" aria-hidden="true"><use href="#i-play-circle-fill"/></svg>Watch</button>
+      <button class="buy" data-buy="hint" data-cost="8">8 <img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"></button></div></div>
+    <div class="row"><span class="shoplab"><i class="ri"><img class="ticon" src="icons/tools/bomb.png" alt=""></i>Bomb<b class="own" data-own="bomb"></b></span><div class="chips">
+      <button class="buy ad-get" data-adget="bomb"><svg class="ic" aria-hidden="true"><use href="#i-play-circle-fill"/></svg>Watch</button>
+      <button class="buy" data-buy="bomb" data-cost="15">15 <img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"></button></div></div>
+    <div class="row"><span class="shoplab"><i class="ri"><img class="ticon" src="icons/tools/brush.png" alt=""></i>Brush<b class="own" data-own="brush"></b></span><div class="chips">
+      <button class="buy ad-get" data-adget="brush"><svg class="ic" aria-hidden="true"><use href="#i-play-circle-fill"/></svg>Watch</button>
+      <button class="buy" data-buy="brush" data-cost="15">15 <img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"></button></div></div>
+    <div class="row"><span class="shoplab"><i class="ri"><img class="ticon" src="icons/tools/coin.png" alt=""></i>Coins</span><div class="chips">
+      <button class="buy ad-get" data-adget="coins"><svg class="ic" aria-hidden="true"><use href="#i-play-circle-fill"/></svg>Watch for 15 <img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"></button></div></div>
   </div>
 </div>
 
 <div class="sheet-wrap" id="settingsSheet">
   <div class="sheet">
-    <h2>⚙️ Settings</h2>
-    <div class="row"><span>Sound</span><button class="toggle" id="setSound"><i></i></button></div>
-    <div class="row"><span>Fill sound</span>
+    <h2>Settings</h2>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-speaker-high"/></svg><span>Sound</span></span><button class="toggle" id="setSound"><i></i></button></div>
+    <div class="row stack"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-music-notes"/></svg><span>Fill sound</span></span>
       <div class="chips">
-        <button class="chip" data-fs="music">🎵 Music</button>
-        <button class="chip" data-fs="bowl">🔔 Bowl</button>
-        <button class="chip" data-fs="pop">🫧 Pop</button>
-        <button class="chip" data-fs="tap">🪵 Tap</button>
-        <button class="chip" data-fs="drop">💧 Drop</button>
+        <button class="chip" data-fs="soft"><svg class="ic" aria-hidden="true"><use href="#i-sun-horizon"/></svg>Soft</button>
+        <button class="chip" data-fs="music"><svg class="ic" aria-hidden="true"><use href="#i-music-notes"/></svg>Music</button>
+        <button class="chip" data-fs="bowl"><svg class="ic" aria-hidden="true"><use href="#i-bell-simple"/></svg>Bowl</button>
+        <button class="chip" data-fs="pop"><svg class="ic" aria-hidden="true"><use href="#i-circles-three"/></svg>Pop</button>
+        <button class="chip" data-fs="tap"><svg class="ic" aria-hidden="true"><use href="#i-hand-tap"/></svg>Tap</button>
+        <button class="chip" data-fs="drop"><svg class="ic" aria-hidden="true"><use href="#i-drop"/></svg>Drop</button>
       </div>
     </div>
-    <div class="row"><span>Reveal style</span>
+    <div class="row stack"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-image"/></svg><span>Reveal style</span></span>
       <div class="chips">
-        <button class="chip" data-rs="painting">🖼️ Painting</button>
-        <button class="chip" data-rs="shimmer">✨ Sparkle</button>
+        <button class="chip" data-rs="painting"><svg class="ic" aria-hidden="true"><use href="#i-image"/></svg>Painting</button>
+        <button class="chip" data-rs="shimmer"><svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>Sparkle</button>
       </div>
     </div>
-    <div class="row"><span>Language</span><select id="setLang" aria-label="Language"></select></div>
-    <div class="row"><span>Haptics</span><button class="toggle" id="setHaptics"><i></i></button></div>
-    <div class="row"><span>Shimmer effects</span><button class="toggle" id="setSparkle"><i></i></button></div>
-    <div class="row"><span>Larger numbers</span><button class="toggle" id="setBigNums"><i></i></button></div>
-    <div class="row" id="rowReminders"><span>Daily reminder</span><button class="toggle" id="setReminders"><i></i></button></div>
-    <div class="row" id="rowReminderTime"><span>Remind me</span>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-translate"/></svg><span>Language</span></span><select id="setLang" aria-label="Language"></select></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-vibrate"/></svg><span>Haptics</span></span><button class="toggle" id="setHaptics"><i></i></button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-sparkle"/></svg><span>Shimmer effects</span></span><button class="toggle" id="setSparkle"><i></i></button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-text-aa"/></svg><span>Larger numbers</span></span><button class="toggle" id="setBigNums"><i></i></button></div>
+    <div class="row" id="rowReminders"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-bell-simple"/></svg><span>Daily reminder</span></span><button class="toggle" id="setReminders"><i></i></button></div>
+    <div class="row stack" id="rowReminderTime"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-clock"/></svg><span>Remind me</span></span>
       <div class="chips">
-        <button class="chip" data-rt="morning">☀️ Morning</button>
-        <button class="chip" data-rt="evening">🌙 Evening</button>
+        <button class="chip" data-rt="morning"><svg class="ic" aria-hidden="true"><use href="#i-sun-horizon"/></svg>Morning</button>
+        <button class="chip" data-rt="evening"><svg class="ic" aria-hidden="true"><use href="#i-moon-stars"/></svg>Evening</button>
       </div>
     </div>
-    <div class="row"><span>Remove ads &amp; unlock all</span><button class="buy" id="setBuyAll">$4.99</button></div>
-    <div class="row"><span>Backup progress</span><button class="buy" id="setBackup">Save file</button></div>
-    <div class="row"><span>Restore backup</span><button class="buy" id="setRestore">Open file</button></div>
-    <div class="row"><span>Send feedback</span><button class="buy" id="setFeedback">Write to us</button></div>
-    <div class="row"><span>About Cozy Home</span><button class="buy" id="setAbout">v1.0</button></div>
-    <div class="row"><span class="danger">Reset this picture</span><button class="buy danger" id="setReset" style="background:#ffe5e3;color:#ff3b30">Reset</button></div>
+    <div class="pgrp" id="rowPurchasesHead">Purchases</div>
+    <div class="row prow" id="rowGoAdFree">
+      <div class="pico"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c.5 4.3 4.2 8 8.5 8.5-4.3.5-8 4.2-8.5 8.5-.5-4.3-4.2-8-8.5-8.5 4.3-.5 8-4.2 8.5-8.5Z"/></svg></div>
+      <div class="pl"><b>Go ad-free</b><span id="setBuySub">No ads, all {n} paintings open</span></div>
+      <button class="buy" id="setBuyAll">$4.99</button>
+    </div>
+    <div class="row prow hitrow" id="rowRestorePurchase" style="display:none">
+      <button class="prow-hit" id="setRestorePurchase"><div class="pico plain"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5v4h4"/></svg></div>
+        <div class="pl"><b>Restore purchase</b><span>Bought it before? Bring it back</span></div><svg class="i caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+    </div>
+    <div class="row prow" id="rowOwned" style="display:none">
+      <div class="pico"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>
+      <div class="pl"><b>Ad-free, everything open</b><span>Thank you for your support</span></div>
+      <div class="pown"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.3 12.2 2.6 2.6 4.8-5.2"/></svg><span>Owned</span></div>
+    </div>
+    <div class="row" id="rowPrivacy" style="display:none"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-shield-check"/></svg><span>Privacy choices</span></span><button class="buy" id="setPrivacy">Review</button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-download-simple"/></svg><span>Backup progress</span></span><button class="buy" id="setBackup">Save file</button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-upload-simple"/></svg><span>Restore backup</span></span><button class="buy" id="setRestore">Open file</button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-chat-circle-text"/></svg><span>Send feedback</span></span><button class="buy" id="setFeedback">Write to us</button></div>
+    <div class="row"><span class="lab"><svg class="ic rowic" aria-hidden="true"><use href="#i-info"/></svg><span>About Cozy Home</span></span><button class="buy" id="setAbout">v1.0</button></div>
+    <div class="row"><span class="lab danger"><svg class="ic rowic" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg><span>Reset this picture</span></span><button class="buy danger" id="setReset">Reset</button></div>
     <input type="file" id="restoreFile" accept="application/json,.json" style="display:none">
   </div>
 </div>
@@ -1197,12 +1686,12 @@
 
 <div class="sheet-wrap" id="photoSheet">
   <div class="sheet">
-    <h2>📸 Your photo, ready to paint</h2>
+    <h2>Your photo, ready to paint</h2>
     <canvas id="photoPreview"></canvas>
     <div class="chips" id="photoSizes" style="justify-content:center">
-      <button class="chip" data-ps="easy">🌱 Easy</button>
-      <button class="chip on" data-ps="classic">⭐ Classic</button>
-      <button class="chip" data-ps="epic">💎 Epic</button>
+      <button class="chip" data-ps="easy"><i class="meter" data-n="1"></i>Easy</button>
+      <button class="chip on" data-ps="classic"><i class="meter" data-n="2"></i>Classic</button>
+      <button class="chip" data-ps="epic"><i class="meter" data-n="3"></i>Epic</button>
     </div>
     <p class="about-p" id="photoStats" style="text-align:center"></p>
     <button id="photoCreate" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">Paint it</button>
@@ -1215,11 +1704,56 @@
 
 <div class="sheet-wrap" id="remindAsk">
   <div class="sheet" style="text-align:center">
-    <div style="font-size:38px;line-height:1;margin-bottom:4px">🔔</div>
+    <div class="sheet-ico"><svg class="ic" aria-hidden="true"><use href="#i-bell-simple-fill"/></svg></div>
     <h2>A gentle daily reminder?</h2>
     <p class="about-p">We can let you know when each day’s painting is ready — one quiet note, and only on days you haven’t already visited.</p>
     <button id="remindYes" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">Yes, remind me</button>
     <button id="remindNo" style="width:100%;padding:14px;margin-top:6px;font-size:15px;font-weight:700;color:var(--ink-soft)">Not now</button>
+  </div>
+</div>
+
+<div class="sheet-wrap" id="offerSheet">
+  <div class="sheet" style="text-align:center">
+    <div class="sheet-ico"><svg class="ic" aria-hidden="true"><use href="#i-gift-fill"/></svg></div>
+    <h2>Welcome gift</h2>
+    <p class="about-p">Everything unlocked, no ads, one payment.</p>
+    <button id="offerBuy" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">Get it for {price}</button>
+    <button id="offerNo" style="width:100%;padding:14px;margin-top:6px;font-size:15px;font-weight:700;color:var(--ink-soft)">Not now</button>
+  </div>
+</div>
+
+<div class="sheet-wrap" id="upsellSheet" role="dialog" aria-modal="true" aria-labelledby="upTitle">
+  <div class="sheet up nox">
+    <div class="grab"></div>
+    <div class="up-hero trio" id="upHero"></div>
+    <h2 id="upTitle"></h2>
+    <p class="sub" id="upSub"></p>
+    <div class="up-ben">
+      <div class="b"><div class="ic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.7 5.7l12.6 12.6"/></svg></div><div><b>No ads, ever</b><span>No banners, no videos between paintings</span></div></div>
+      <div class="b"><div class="ic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="15" height="13" rx="2"/><path d="M7 4h12a2 2 0 0 1 2 2v10"/><path d="m3 17 4.2-4.2 3 3 2.6-2.6L18 18"/></svg></div><div><b id="upCount">All {n} paintings open</b><span>And every new one we add</span></div></div>
+      <div class="b"><div class="ic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 9a3 3 0 1 0 0 6c2 0 3.2-1.6 4.5-3s2.5-3 4.5-3a3 3 0 1 1 0 6c-2 0-3.2-1.6-4.5-3S9.5 9 7.5 9Z"/></svg></div><div><b>One-time purchase</b><span>Pay once, yours to keep. No subscription.</span></div></div>
+    </div>
+    <button class="up-btn pri" id="upBuy"></button>
+    <button class="up-btn sec" id="upWatch" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10.2 8.6 15.4 12l-5.2 3.4Z"/></svg><span>Watch a video to paint this one</span></button>
+    <button class="up-btn ter" id="upNo">Not now</button>
+    <p class="up-legal" id="upLegal"></p>
+    <button class="up-link" id="upRestore" hidden>Restore purchase</button>
+  </div>
+</div>
+
+<div class="sheet-wrap" id="thanksSheet" role="dialog" aria-modal="true" aria-labelledby="thanksTitle">
+  <div class="sheet up nox">
+    <div class="grab"></div>
+    <div class="up-hero trio" id="thanksHero"></div>
+    <div class="up-seal"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>
+    <h2 id="thanksTitle" style="margin-top:12px">Thank you</h2>
+    <p class="sub" id="thanksSub"></p>
+    <div class="up-ben" style="margin-top:16px">
+      <div class="b"><div class="ic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="15" height="13" rx="2"/><path d="M7 4h12a2 2 0 0 1 2 2v10"/><path d="m3 17 4.2-4.2 3 3 2.6-2.6L18 18"/></svg></div><div><b>Every new painting is included</b><span>They open the day they arrive</span></div></div>
+      <div class="b"><div class="ic"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5v4h4"/></svg></div><div><b>Kept with your Google Play account</b><span>It comes back by itself if you reinstall or change phones</span></div></div>
+    </div>
+    <button class="up-btn pri" id="thanksOk">Start painting</button>
+    <p class="up-legal" style="margin-top:12px">Your receipt is in your Google Play order history.</p>
   </div>
 </div>
 
@@ -1231,7 +1765,19 @@
     <h2 id="artViewName"></h2>
     <p class="about-p" id="artViewDate" style="margin-top:2px"></p>
     <button id="artViewShare" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">Share this painting</button>
+    <button id="artViewReplay"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke-width="1.4"/></svg><span>Watch replay</span></button>
     <button id="artViewClose" style="width:100%;padding:14px;margin-top:6px;font-size:15px;font-weight:700;color:var(--ink-soft)">Close</button>
+  </div>
+</div>
+
+<div id="replayOverlay" role="dialog" aria-modal="true" aria-label="Painting replay">
+  <div id="replayStage"><canvas id="replayCanvas"></canvas><div id="replayShine"></div></div>
+  <div id="replayName"></div>
+  <div id="replayBar"><i></i></div>
+  <div id="replayHint">Tap to skip</div>
+  <div id="replayActions">
+    <button id="replayAgain" class="rp-btn main"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke-width="1.4"/></svg><span>Replay again</span></button>
+    <button id="replayClose" class="rp-btn">Close</button>
   </div>
 </div>
 
@@ -1239,9 +1785,9 @@
   <div class="sheet" style="text-align:center">
     <canvas id="unlockThumb"></canvas>
     <h2 id="unlockTitle">Unlock this painting</h2>
-    <p class="about-p" id="unlockCopy">Watch a short video to paint it during this visit.</p>
-    <button id="unlockWatch" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px">🎬 Watch &amp; Paint Now</button>
-    <button id="unlockBuyAll" style="width:100%;padding:14px;margin-top:10px;font-size:15px;font-weight:800;border-radius:16px;background:var(--chipbg);color:var(--ink)">✨ Unlock everything forever — $4.99</button>
+    <p class="about-p" id="unlockCopy">Watch a short video to paint it during this visit. Finish it and it’s yours to keep.</p>
+    <button id="unlockWatch" class="buy" style="width:100%;padding:15px;font-size:16px;border-radius:16px;display:flex;align-items:center;justify-content:center;gap:8px"><svg class="i" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><circle cx="12" cy="12" r="9"/><path d="M10.2 8.6 15.4 12l-5.2 3.4Z"/></svg><span id="unlockWatchTxt">Watch &amp; Paint Now</span></button>
+    <button id="unlockBuyAll" style="width:100%;padding:14px;margin-top:10px;font-size:15px;font-weight:800;border-radius:16px;background:var(--chipbg);color:var(--ink)">Unlock everything · {price}</button>
     <button id="unlockLater" style="width:100%;padding:14px;margin-top:4px;font-size:15px;font-weight:700;color:var(--ink-soft)">Maybe later</button>
   </div>
 </div>
@@ -1249,18 +1795,19 @@
 <div id="winOverlay">
   <div id="winPanel">
     <canvas id="winThumb"></canvas>
-    <h2>Beautiful! 🎉</h2>
-    <p id="winReward">+5 🪙 earned</p>
+    <h2>Beautiful!</h2>
+    <p id="winReward"><img class="coin" src="icons/tools/coin.png" alt="" width="16" height="16"> +5 earned</p>
     <p class="about-p" style="margin:2px 0 16px">Now hanging in your gallery</p>
+    <button id="btnReplay"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke-width="1.4"/></svg><span>Watch replay</span></button>
     <div class="actions">
       <button id="btnHome">Home</button>
       <button id="btnShare">Share</button>
-      <button id="btnNext">Next ›</button>
+      <button id="btnNext">Next<svg class="ic" aria-hidden="true"><use href="#i-caret-right"/></svg></button>
     </div>
   </div>
 </div>
 
-<script src="levels.7a324c8f.js"></script>
-<script src="app.d69c5b4c.js"></script>
+<script src="levels.0aead353.js"></script>
+<script src="app.592070ba.js"></script>
 </body>
 </html>
