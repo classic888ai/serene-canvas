@@ -5,7 +5,7 @@
 'use strict';
 
 // ---------------------------------------------------------------- constants
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.3.0';
 let restoring = false;   // suppress pagehide saves while restoring a backup
 const CP = 24;                 // art pixels per cell
 const COIN_REWARD = 5;         // coins per completed picture
@@ -57,6 +57,7 @@ const MONETIZATION = {
     backoffAfter: 3, backoffDays: 7,
     longBackoffAfter: 6, longBackoffDays: 30,
     variant: 'A',           // 'A' | 'B' | 'split' (by install id)
+    bundle: true,           // two-tier sheet; still needs Play to have priced remove_ads_bundle
   },
 };
 const MONETIZATION_KNOBS = {   // knob name -> [section, field, kind, min, max]
@@ -112,6 +113,8 @@ const STARTING_PROFILE = {
   seenUnlockExplainer: false,   // explain the ad trade once, then get out of the way
   // "Go ad-free" sheet pacing + attribution (Upsell, docs/UPSELL_DESIGN.md)
   upsell: { shownAt: 0, shows: 0, dismissStreak: 0, totalAds: 0, last: null, pending: null },
+  // no-ads bundle: purchase tokens whose coins/tools were already granted, and when a bundle purchase last began
+  iap: { bundleGranted: [], bundleStart: 0 },
   settings: { sparkle: true, sound: true, haptics: true, fillSound: 'soft', bigNumbers: false,
               revealStyle: 'painting',   // 'painting' = true art | 'shimmer' = glitter pixels
               reminders: false, reminderTime: 'morning' },
@@ -779,7 +782,7 @@ const Ads = {
     // problem — see the catch below.
     if (!navigator.onLine) {
       Analytics.track('rewarded_offline', { kind, placement });
-      toast('You’re offline — reconnect to watch a video');
+      toast('You’re offline. Reconnect to watch a video');
       return;
     }
     if (IS_NATIVE && this._plugin) {
@@ -831,7 +834,7 @@ const Ads = {
         // impression earns exactly nothing, so refusing the player costs
         // goodwill and gains no revenue — FAIL OPEN and let them paint.
         Analytics.track('rewarded_nofill', { kind, placement });
-        toast('No video available right now — this one’s on us');
+        toast('No video available right now, this one’s on us');
         grant(false);
         this._prepareRewarded();
       }
@@ -875,7 +878,14 @@ const IAP_PRODUCT = 'remove_ads_forever';
 // `remove_ads_forever_welcome`; until it exists and is active the offer
 // simply never shows (see Offer below). Either product means "owner".
 const IAP_PRODUCT_WELCOME = 'remove_ads_forever_welcome';
-const IAP_PRODUCTS = [IAP_PRODUCT, IAP_PRODUCT_WELCOME];
+// No-ads bundle: a THIRD one-time (non-consumable) product, $7.99 in the US. Same entitlement
+// (profile.removeAds) as the other two, plus 500 coins and 2 each of Bucket/Hint/Bomb/Brush that
+// the APP grants once, keyed to the purchase token (Play cannot hold consumables inside a
+// non-consumable). Create it in Play Console as `remove_ads_bundle`; until it exists and has a
+// price, Billing.bundlePrice stays null and the sheet shows the single plain offer.
+const IAP_PRODUCT_BUNDLE = 'remove_ads_bundle';
+const BUNDLE_COINS = 500, BUNDLE_TOOLS = 2;
+const IAP_PRODUCTS = [IAP_PRODUCT, IAP_PRODUCT_WELCOME, IAP_PRODUCT_BUNDLE];
 
 // Play is the source of truth for whether ads are off — never localStorage
 // alone. profile.removeAds is a CACHE so the app can boot ad-free offline;
@@ -901,7 +911,10 @@ const Billing = {
       // finished directly. finish() is the ACKNOWLEDGEMENT Google requires
       // within 3 days — skip it and Play silently refunds the purchase.
       store.when()
-        .approved((t) => { try { t.finish(); } catch { /* retried next launch */ } })
+        .approved((t) => {
+          try { IAP.onApproved(t); } catch { /* the entitlement below still applies */ }
+          try { t.finish(); } catch { /* retried next launch */ }
+        })
         .finished(() => this.refresh())
         .productUpdated(() => this.refresh());
       store.error(() => { /* never surface raw store errors to a painter */ });
@@ -970,7 +983,9 @@ const Billing = {
     const reg = priceOf(IAP_PRODUCT);
     if (reg) { IAP.PRICE = reg; this.priceLoaded = true; }
     this.welcomePrice = priceOf(IAP_PRODUCT_WELCOME);   // null = product not in the store (yet)
+    this.bundlePrice = priceOf(IAP_PRODUCT_BUNDLE);     // null = not created / not active yet: the bundle hides itself
   },
+  bundlePrice: null,
   welcomePrice: null,
   priceLoaded: false,       // Play's own localized price has arrived (the upsell waits for it)
   // the welcome product exists in the store and has a localized price
@@ -980,7 +995,7 @@ const Billing = {
     try {
       const p = this._store.get(productId);
       const offer = p && p.getOffer && p.getOffer();
-      if (!offer) { IAP._pending = null; toast('Purchases are unavailable right now'); return; }
+      if (!offer) { IAP._pending = null; profile.iap.bundleStart = 0; toast('Purchases are unavailable right now'); return; }
       // grant happens via the approved/finished chain; order() RESOLVES with
       // an error object (it does not reject) when the player backs out or
       // the store refuses
@@ -989,13 +1004,14 @@ const Billing = {
         const cancelled = !!(window.CdvPurchase && window.CdvPurchase.ErrorCode
           && err.code === window.CdvPurchase.ErrorCode.PAYMENT_CANCELLED);
         Analytics.track(cancelled ? 'iap_cancel' : 'iap_fail',
-          Object.assign({ sku: productId }, IAP.attribution((IAP._pending || {}).src)));
+          Object.assign({ sku: productId, tier: IAP.tierOf(productId) }, IAP.attribution((IAP._pending || {}).src)));
         IAP._pending = null;
+        if (productId === IAP_PRODUCT_BUNDLE) profile.iap.bundleStart = 0;
         profile.upsell.pending = null;
       }).catch(() => { IAP._pending = null; });
     } catch {
       IAP._pending = null;
-      Analytics.track('iap_fail', { sku: productId });
+      Analytics.track('iap_fail', { sku: productId, tier: IAP.tierOf(productId) });
       toast('Purchase could not be completed');
     }
   },
@@ -1016,10 +1032,11 @@ const IAP = {
   _pending: null,   // { sku, at, src } for the purchase in flight (memory only)
   // `src` = which surface started it: upsell | unlock_sheet | shop | settings | offer
   buy(productId = IAP_PRODUCT, src) {
-    if (this.owned()) { toast('Already unlocked — thank you!'); return; }
+    if (this.owned()) { toast('Already unlocked, thank you!'); return; }
     src = src || 'other';
     this._pending = { sku: productId, at: Date.now(), src };
-    Analytics.track('iap_start', Object.assign({ sku: productId, src }, this.attribution(src)));
+    if (productId === IAP_PRODUCT_BUNDLE) { profile.iap.bundleStart = Date.now(); saveNow(); }   // lets a late approval still grant
+    Analytics.track('iap_start', Object.assign({ sku: productId, src, tier: this.tierOf(productId) }, this.attribution(src)));
     if (IS_NATIVE) {
       Billing.buy(productId);
       return;
@@ -1031,7 +1048,35 @@ const IAP = {
   // the entitlement alone (no UI)
   grant(productId = IAP_PRODUCT) {
     profile.removeAds = true;
+    if (productId === IAP_PRODUCT_BUNDLE) this.grantBundle('web_' + Date.now().toString(36), false);   // web/dev placeholder
     saveNow();
+  },
+  tierOf(id) { return id === IAP_PRODUCT_BUNDLE ? 'bundle' : 'plain'; },
+  // Play approved a transaction (a purchase OR a restore). Coins and tools are granted only for a
+  // bundle purchase begun on this device in the last 3 days, once per purchase token. A restore, or
+  // a reinstall that kept the profile, brings back no ads and nothing else.
+  onApproved(t) {
+    const ids = ((t && t.products) || []).map((x) => x.id);
+    if (!ids.includes(IAP_PRODUCT_BUNDLE)) return;
+    const token = (t.nativePurchase && t.nativePurchase.purchaseToken) || t.transactionId || null;
+    if (!token) return;
+    const started = profile.iap.bundleStart || 0;
+    if (!profile.iap.bundleGranted.includes(token) && started && Date.now() - started < 3 * 864e5) {
+      this.grantBundle(token, false);
+    } else if (!profile.iap.bundleGranted.includes(token)) {
+      Analytics.track('bundle_granted', { coins: 0, tools: 0, restore: true });
+    }
+  },
+  grantBundle(token, restore) {
+    if (profile.iap.bundleGranted.includes(token)) return false;
+    profile.iap.bundleGranted.push(token);
+    profile.iap.bundleStart = 0;
+    profile.coins += BUNDLE_COINS;
+    for (const k of ['bucket', 'hint', 'bomb', 'brush']) profile.boosters[k] = (profile.boosters[k] || 0) + BUNDLE_TOOLS;
+    try { updateCoinUI(); updateToolButtons(); updateShopUI(); } catch { /* UI not ready */ }
+    saveNow();                                   // a grant must survive the app closing right after
+    Analytics.track('bundle_granted', { coins: BUNDLE_COINS, tools: BUNDLE_TOOLS * 4, restore: !!restore });
+    return true;
   },
   // Which sheet earned this purchase? A purchase started FROM the upsell sheet
   // carries its trigger and variant (assisted: false). One started anywhere
@@ -1054,11 +1099,11 @@ const IAP = {
   onPurchased(productId = IAP_PRODUCT, pending) {
     const src = (pending && pending.src) || 'other';
     const attr = this.attribution(src);
-    Analytics.track('iap_done', Object.assign({ sku: productId, src }, attr));
+    Analytics.track('iap_done', Object.assign({ sku: productId, src, tier: this.tierOf(productId) }, attr));
     Ads.hideBanner();
     syncOwnedUI();
     if ($('gallery').classList.contains('active')) buildGallery();   // Watch pills go at once
-    Upsell.thanks(attr);
+    Upsell.thanks(attr, productId === IAP_PRODUCT_BUNDLE);
     profile.upsell.pending = null;
     saveNow();
   },
@@ -1168,7 +1213,11 @@ const Upsell = {
   _hiddenAt: 0,
   _startLevel: null,      // locked context: the painting to open after the thank-you
   _testRestore: false,    // QA seam: show the Restore link on the web build too
-  paintingTotal() { return LEVELS.filter((l) => l.cat !== 'myphotos').length; },
+  // two tiers need Play to have priced BOTH products (a typed-in price is never shown)
+  bundleOn() {
+    return !!(MONETIZATION.upsell.bundle !== false && IAP_ENABLED && !profile.removeAds
+      && Billing.priceLoaded && Billing.bundlePrice);
+  },
   daysSinceInstall() { return Math.floor((Date.now() - (profile.installedAt || Date.now())) / 864e5); },
   // 'A' | 'B' from the knob; 'split' = parity of the install id
   variant() {
@@ -1306,27 +1355,41 @@ const Upsell = {
   },
   // price (and the "{n}" counts) follow Play's price the moment it arrives
   syncPrice() {
-    const n = this.paintingTotal();
     if ($('upBuy')) this._label($('upBuy'));
-    if ($('upCount')) $('upCount').textContent = tr('All {n} paintings open', { n });
-    if ($('setBuySub')) $('setBuySub').textContent = tr('No ads, all {n} paintings open', { n });
+    if ($('upBuyPlain')) $('upBuyPlain').textContent = IAP.PRICE;
+    if ($('upBuyBundle')) $('upBuyBundle').textContent = Billing.bundlePrice || '';
     if (profile.removeAds && $('upsellSheet') && $('upsellSheet').classList.contains('open')) {
       if (this._live) this._live.how = 'owned';
       closeSheet($('upsellSheet'));
     }
   },
+  // the two-tier body: tool tiles (names and pictures are the app's own) and the sub line
+  _fillTiers() {
+    const box = $('upBundleTools');
+    if (!box.children.length) {
+      for (const k of ['bucket', 'hint', 'bomb', 'brush']) {
+        const t = el('div', 't'), m = BOOSTER_META[k];
+        t.setAttribute('role', 'img'); t.setAttribute('aria-label', tr(m.label) + ' ×' + BUNDLE_TOOLS);
+        const im = new Image(); im.alt = ''; im.src = 'icons/tools/' + m.img + '.png';
+        t.append(im, el('b', '', '×' + BUNDLE_TOOLS));
+        box.appendChild(t);
+      }
+    }
+    $('upBundleCoins').textContent = BUNDLE_COINS;
+    $('upBundleSub').textContent = tr('No ads, {coins} coins, {n} of each tool', { coins: BUNDLE_COINS, n: BUNDLE_TOOLS });
+  },
   _copy(trigger, variant, n) {
     const B = variant === 'B';
     if (trigger === 'after_ad') return B
-      ? [tr('Your whole studio, no ads'), tr('All {n} paintings, open for good, for one payment.', { n })]
+      ? [tr('Your whole studio, no ads'), tr('Every painting, open for good, for one payment.')]
       : [tr('Prefer to paint without breaks?'), tr('One purchase turns the ads off and opens every painting.')];
     if (trigger === 'locked') return B
-      ? [tr('Every painting, open for good'), tr('One payment opens all {n}. Or watch a short video for this one.', { n })]
-      : [tr('Unlock all {n} paintings at once', { n }), tr('Or watch a short video to paint this one today.')];
+      ? [tr('Every painting, open for good'), tr('One payment opens every painting. Or watch a short video for this one.')]
+      : [tr('Unlock every painting at once'), tr('Or watch a short video to paint this one today.')];
     if (trigger === 'after_finish') return B
-      ? [tr('Another one for your gallery'), tr('Open all {n} paintings and paint without ads.', { n })]
+      ? [tr('Another one for your gallery'), tr('Open every painting and paint without ads.')]
       : [tr('Loved that one?'), tr('Open every painting and paint without ads.')];
-    return [tr('Go ad-free'), tr('One purchase turns the ads off and opens every painting.')];   // chip, settings
+    return [tr('Paint without ads'), tr('Pay once. No subscription, nothing renews.')];   // chip, settings: one name, both sheets
   },
   _open(trigger, level, auto, relaxed) {
     if (auto) {
@@ -1335,16 +1398,23 @@ const Upsell = {
     } else if (!IAP_ENABLED || profile.removeAds) return false;
     const U = profile.upsell;
     const variant = (trigger === 'chip' || trigger === 'settings') ? 'A' : this.variant();   // the manual copy is A
-    const n = this.paintingTotal();
-    const [head, sub] = this._copy(trigger, variant, n);
+    const [head, sub] = this._copy(trigger, variant, 0);
+    const two = this.bundleOn();
     const heroId = this._hero(trigger, level);
     this._live = { trigger, variant, auto, openedAt: Date.now(), levelId: level ? level.id : null,
                    bought: false, watched: false, how: null };
     $('upTitle').textContent = head;
     $('upSub').textContent = sub;
+    // v3 layout always (brick-red price button); without the priced bundle the bundle card is hidden
+    $('upsellSheet').firstElementChild.classList.add('two');
+    $('upsellSheet').firstElementChild.classList.toggle('single', !two);
+    $('upTiers').hidden = false;
+    if (two) this._fillTiers();
     this.syncPrice();
     $('upWatch').hidden = trigger !== 'locked';
-    $('upLegal').textContent = trigger === 'locked'
+    $('upLegal').textContent = two
+      ? tr('One-time payments through Google Play. Both turn the ads off and open every painting for good.')
+      : trigger === 'locked'
       ? tr('Finish a painting and it stays open for good, with or without the purchase.')
       : tr('One payment through Google Play. Nothing renews.');
     $('upRestore').hidden = auto || !(IS_NATIVE || this._testRestore);
@@ -1356,18 +1426,19 @@ const Upsell = {
     Analytics.track('upsell_shown', {
       trigger, variant, auto, hero: heroId, visit_ads: this.visit.ads, total_ads: U.totalAds || 0,
       locked_taps: this.visit.lockedTaps, shows: U.shows || 0, dismiss_streak: U.dismissStreak || 0,
-      price: IAP.PRICE,
+      price: IAP.PRICE, sheet: two ? 'v3_two_tier' : 'v1', tiers: two ? [IAP_PRODUCT_BUNDLE, IAP_PRODUCT] : [IAP_PRODUCT],
     });
     return true;
   },
   // ---- thank-you (called from IAP.onPurchased) ----
-  thanks(attr) {
+  thanks(attr, bundle) {
     attr = attr || {};
     const open = [...document.querySelectorAll('.sheet-wrap.open')];
     open.forEach((w) => closeSheet(w));
     const show = () => {
       this._fillCollage($('thanksHero'));
-      $('thanksSub').textContent = tr('The ads are off and all {n} paintings are open, for good.', { n: this.paintingTotal() });
+      $('thanksSub').textContent = tr('The ads are off and every painting is open, for good.')
+        + (bundle ? ' ' + tr('{coins} coins and {n} of each tool are in your bag.', { coins: BUNDLE_COINS, n: BUNDLE_TOOLS }) : '');
       $('thanksSheet').classList.add('open');
       Analytics.track('upsell_thanks', { trigger: attr.upsell_trigger || null, variant: attr.upsell_variant || null });
     };
@@ -1393,20 +1464,26 @@ document.addEventListener('visibilitychange', () => {
   Upsell._hiddenAt = 0;
 });
 if ($('upsellSheet')) {
-  $('upBuy').addEventListener('click', () => {
+  const upBuy = (sku) => {
     const L = Upsell._live;
     if (!L) return;
     L.bought = true;
     const U = profile.upsell;
     U.dismissStreak = 0;                       // interest, even if Google's sheet is then backed out of
     U.pending = { trigger: L.trigger, variant: L.variant, at: Date.now() };
-    Analytics.track('upsell_buy', { trigger: L.trigger, variant: L.variant,
+    Analytics.track('upsell_buy', { trigger: L.trigger, variant: L.variant, sku, tier: IAP.tierOf(sku),
       secs: Math.round((Date.now() - L.openedAt) / 1000) });
     Upsell._startLevel = L.trigger === 'locked' ? pendingUnlock : null;
     saveNow();
     closeSheet($('upsellSheet'));
-    IAP.buy(IAP_PRODUCT, 'upsell');
-  });
+    IAP.buy(sku, 'upsell');
+  };
+  $('upBuy').addEventListener('click', () => upBuy(IAP_PRODUCT));
+  // the price buttons, and the whole card / bar, start the purchase
+  $('upBuyBundle').addEventListener('click', (e) => { e.stopPropagation(); upBuy(IAP_PRODUCT_BUNDLE); });
+  $('upBundle').addEventListener('click', () => upBuy(IAP_PRODUCT_BUNDLE));
+  $('upBuyPlain').addEventListener('click', (e) => { e.stopPropagation(); upBuy(IAP_PRODUCT); });
+  $('upPlain').addEventListener('click', () => upBuy(IAP_PRODUCT));
   $('upWatch').addEventListener('click', () => {
     const L = Upsell._live;
     const level = pendingUnlock;
@@ -1489,7 +1566,7 @@ function applyIapVisibility() {
 const REMINDER_DAYS = 14;          // rolling window, topped up each launch
 const REMINDER_ID_BASE = 8100;
 const REMINDER_COPY = [
-  { t: "Today's painting is ready", b: '{name} — whenever you’d like to sit down.' },
+  { t: "Today's painting is ready", b: '{name}, whenever you’d like to sit down.' },
   { t: 'A quiet moment?',           b: "Today's painting is {name}." },
   { t: "Today's painting: {name}",  b: 'A few unhurried minutes, whenever it suits you.' },
   { t: 'Your canvas is waiting',    b: '{name} is today’s picture. No rush at all.' },
@@ -1502,7 +1579,7 @@ const REMINDER_COPY = [
   { t: "Today's painting: {name}",  b: 'Still here whenever you’d like to paint.' },
   { t: 'A quiet corner awaits',     b: '{name} is today’s picture.' },
   { t: 'Whenever you’re ready', b: "Today's painting is {name}. Take your time." },
-  { t: 'A painting for today',      b: '{name} — no rush, it’ll keep.' },
+  { t: 'A painting for today',      b: '{name}. No rush, it’ll keep.' },
 ];
 
 // Used instead of REMINDER_COPY on a day a new painting is released. Same
@@ -1510,7 +1587,7 @@ const REMINDER_COPY = [
 const REMINDER_DROP_COPY = [
   { t: 'A new painting has arrived', b: '{name} is new today. Whenever you’d like a look.' },
   { t: 'Something new in the studio', b: '{name} just arrived. No rush at all.' },
-  { t: 'Today’s painting is brand new', b: '{name} — a quiet few minutes, whenever it suits you.' },
+  { t: 'Today’s painting is brand new', b: '{name}: a quiet few minutes, whenever it suits you.' },
 ];
 
 const Notify = {
@@ -1599,7 +1676,7 @@ const Notify = {
         notifications.push({
           id: REMINDER_ID_BASE + 100 + days,
           title: ev.label,
-          body: `A limited collection of ${LEVELS.filter((l) => l.cat === ev.cat).length} paintings is here.`,
+          body: tr('A limited collection is here.'),
           extra: { k: days, kind: 'collection', levelId: null },
           schedule: { at },
         });
@@ -1629,7 +1706,7 @@ const Return = {
     if (this.pending) return;
     this.pending = { via, hoursAway, t: setTimeout(() => this._send(this.pending.via, this.pending.hoursAway), 700) };
   },
-  hide() { if (!this.hiddenAt) this.hiddenAt = Date.now(); profile.lastOpenAt = Date.now(); saveNow(); },
+  hide() { if (!this.hiddenAt) this.hiddenAt = Date.now(); profile.lastOpenAt = Date.now(); saveNow(true); },
   show() {
     const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
     this.hiddenAt = 0;
@@ -1648,7 +1725,7 @@ const Return = {
       if (x.levelId && LEVELS.some((l) => l.id === x.levelId)) {
         homeFocusId = x.levelId; homeInvalidate(); homeChip = 'all'; homeState = null;
         const active = document.querySelector('.screen.active');
-        if (active && active.id === 'game') saveNow();
+        if (active && active.id === 'game') saveNow(true);
         if (!active || active.id !== 'gallery') showScreen('gallery'); else buildGallery();
         if (HG.ready) homeScrollTo(0);
       }
@@ -1712,6 +1789,8 @@ if (!['painting', 'shimmer'].includes(profile.settings.revealStyle)) {
 }
 profile.removeAds = !!profile.removeAds;
 profile.upsell = Object.assign({}, STARTING_PROFILE.upsell, profile.upsell);
+profile.iap = Object.assign({}, STARTING_PROFILE.iap, profile.iap);
+if (!Array.isArray(profile.iap.bundleGranted)) profile.iap.bundleGranted = [];
 profile.levelOpens = profile.levelOpens || 0;
 // Distinct paintings the player has ever opened (drives the first-ad rule).
 // Players from before this build are seeded from the paintings they have
@@ -1747,6 +1826,7 @@ if (profile.settings.dark === undefined) {
 function applyTheme() {
   const dark = !!profile.settings.dark;
   document.documentElement.classList.toggle('dark', dark);
+  const sd = $('setDark'); if (sd) sd.classList.toggle('on', dark);
   const t = $('darkToggle');
   if (t) {
     t.classList.toggle('on', dark);
@@ -1770,37 +1850,6 @@ function applyTheme() {
 // +-W (one byte); a 7,000-cell painting lands around 10 KB. `sy` counts the
 // leading entries that were SYNTHESISED (cells painted before this build,
 // whose real order was never recorded).
-function encodeOrder(list) {
-  const out = [];
-  let prev = 0;
-  for (let k = 0; k < list.length; k++) {
-    let d = list[k] - prev; prev = list[k];
-    let z = d < 0 ? (-d * 2 - 1) : d * 2;       // zigzag
-    while (z >= 128) { out.push((z & 127) | 128); z = Math.floor(z / 128); }
-    out.push(z);
-  }
-  let bin = '';
-  for (let i = 0; i < out.length; i += 8192) {
-    bin += String.fromCharCode.apply(null, out.slice(i, i + 8192));
-  }
-  return btoa(bin);
-}
-// Untrusted input: any corruption yields what decoded cleanly so far.
-function decodeOrder(b64, maxLen) {
-  const res = [];
-  let bin;
-  try { bin = atob(b64); } catch { return res; }
-  let prev = 0, z = 0, mul = 1;
-  for (let i = 0; i < bin.length && res.length < maxLen; i++) {
-    const b = bin.charCodeAt(i);
-    z += (b & 127) * mul;
-    if (b & 128) { mul *= 128; if (mul > 1e9) break; continue; }
-    const d = (z % 2) ? -((z + 1) / 2) : z / 2;
-    prev += d; z = 0; mul = 1;
-    res.push(prev);
-  }
-  return res;
-}
 // A pleasing order for paintings whose real one was never recorded: colour by
 // colour, the largest colour first, each colour rippling outward from the
 // middle of the picture (a touch of hash jitter keeps the edge organic).
@@ -1818,63 +1867,113 @@ function synthOrder(cells, W, idxs) {
     .map((e) => e.i);
 }
 
-let saveTimer = null;
+let saveTimer = null, progTimer = null;
+const PROG_EVERY_MS = 2000;   // progress is written at most this often while painting (and at once on leaving)
 function saveSoon() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 400);
 }
-function saveNow() {
+// the progress record for the open painting (bit-packed fill mask, order, camera)
+function progRecord() {
+  return {
+    v: G.level.artV || 1, fb: G.done ? null : Engine.packBits(G.filled), fc: G.filledCount, done: !!G.done,
+    o: Engine.orderToBytes(G.filledList), sy: G.synthN || 0, ts: Date.now(), sel: G.selected,
+    cam: { z: G.zoom, x: G.panX, y: G.panY }, st: stopIndexAt(G.zoom), pg: palPageNow(),
+  };
+}
+function saveProgress(final) {
+  if (!G.level || restoring || !G.cells) return;
+  clearTimeout(progTimer); progTimer = null;
+  try { Engine.Prog.save(G.level.id, progRecord(), !!final); }
+  catch (e) { bufferError({ m: 'saveProgress: ' + e.message }); }
+}
+function saveNow(final) {   // final === true: leaving or finishing, write progress now and keep an emergency copy
   clearTimeout(saveTimer);
   if (restoring) return;
   try {   // storage can throw (quota, private mode) — never crash the game
     localStorage.setItem('sp_profile', JSON.stringify(profile));
-    if (G.level) {
-      let bin = '';
-      for (let i = 0; i < G.filled.length; i++) bin += String.fromCharCode(G.filled[i]);
-      localStorage.setItem('sp_prog_' + G.level.id, JSON.stringify({
-        f: btoa(bin), fc: G.filledCount, pc: G.perColor, done: G.done,
-        o: encodeOrder(G.filledList), sy: G.synthN || 0,
-        ts: Date.now(), sel: G.selected,
-        cam: { z: G.zoom, x: G.panX, y: G.panY },
-      }));
-    }
   } catch (e) { bufferError({ m: 'saveNow: ' + e.message }); }
+  if (G.level && G.cells) {
+    const since = Date.now() - Engine.Prog.lastWrite;
+    if (final === true || since >= PROG_EVERY_MS) saveProgress(final === true);
+    else if (!progTimer) progTimer = setTimeout(() => saveProgress(false), PROG_EVERY_MS - since);
+  }
 }
-addEventListener('pagehide', saveNow);
+addEventListener('pagehide', () => saveNow(true));
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    saveNow();
+    saveNow(true);
     if (Sound.ctx && Sound.ctx.state === 'running') Sound.ctx.suspend();
   } else if (Sound.ctx && Sound.ctx.state === 'suspended') {
     Sound.ctx.resume();
   }
 });
 
+// the saved record for a painting, or null; a record made on another art version (a re-cut grid) never loads
+function progFor(level) {
+  const r = Engine.Prog.get(level.id);
+  if (!r) return null;
+  if (((r.v | 0) || 1) !== ((level.artV | 0) || 1)) return null;
+  return r;
+}
 function levelProgressSummary(level) {
-  const p = loadJSON('sp_prog_' + level.id, null);
+  const p = progFor(level);
   const total = level.palette.reduce((s, c) => s + c.count, 0);
   return { pct: p ? p.fc / total : 0, done: !!(p && p.done), ts: (p && p.ts) || 0 };
 }
 // Difficulty pill: a three-dot meter plus the word (no emoji).
-function tierPill(level) {
-  const t = tierFor(level);
-  const pill = el('span', 'tier');
-  const d = el('i', 'meter');
-  d.dataset.n = t === 'Easy' ? '1' : t === 'Medium' ? '2' : '3';
-  pill.appendChild(d);
-  pill.appendChild(document.createTextNode(t));
-  return pill;
+// Six sizes from the pixel count (docs/painting_v2/DESIGN.md 11): Nook, Cottage, Farmhouse, Manor, Estate, Castle.
+// Bigger house, longer painting; never a word that warns. One step down when the painting is mostly big flat areas.
+const TIER_NAMES = ['Nook', 'Cottage', 'Farmhouse', 'Manor', 'Estate', 'Castle'];
+const levelPixels = (l) => l._px || (l._px = l.palette.reduce((s, c) => s + c.count, 0));
+function levelAreas(l) {
+  if (l._areas != null) return l._areas;
+  try { l._areas = Engine.buildAreaIndex(decodeCells(l.cells), l.width, l.height).n; }
+  catch { l._areas = Math.round(levelPixels(l) / 70); }
+  return l._areas;
 }
-function tierFor(level) {
-  // Difficulty is cells AND colors: cells set how LONG a painting takes,
-  // colors set how hard each decision is (more numbers = more hunting).
-  // Scoring on cells alone labelled the whole catalog "Hard" once every
-  // painting passed 4,200 cells — a 7,000-cell 3-color emblem is long but
-  // genuinely easy, and the shelf should say so.
-  const cells = level.palette.reduce((s, c) => s + c.count, 0);
-  const score = cells * level.palette.length;
-  return score < 35000 ? 'Easy' : score < 80000 ? 'Medium' : 'Hard';
+function tierNo(l) {
+  if (l._tier) return l._tier;
+  const px = levelPixels(l);
+  let t = px <= 600 ? 1 : px <= 2500 ? 2 : px <= 6000 ? 3 : px <= 12000 ? 4 : px <= 24000 ? 5 : 6;
+  if (t > 1 && levelAreas(l) / px * 1000 < 8) t--;
+  return (l._tier = t);
 }
+const TIER_DE = { Farmhouse: 'Bauernhaus' };   // S11: the tier is not the Farmhouse category (both read Landhaus)
+const tierName = (l) => { const n = TIER_NAMES[tierNo(l) - 1]; return window.LANG === 'de' && TIER_DE[n] ? TIER_DE[n] : tr(n); };
+// minutes = (pixels x 0.40 s + areas x 3 s) / 60: a relaxed 2.5 cells a second plus a moment per area
+const levelMinutes = (l) => (levelPixels(l) * 0.4 + levelAreas(l) * 3) / 60;
+const locNum = (n) => { try { return n.toLocaleString(window.LANG && window.LANG !== 'en' ? window.LANG : undefined); } catch { return String(n); } };
+function timeLabel(min, cap) {   // cap: the sentence-start form ("About 1.5 hours")
+  const K = (k) => tr(cap ? k.charAt(0).toUpperCase() + k.slice(1) : k);
+  if (min < 4) return tr(cap ? 'About {n} min' : 'about {n} min', { n: Math.max(2, Math.round(min)) });
+  if (min < 55) return tr(cap ? 'About {n} min' : 'about {n} min', { n: Math.max(5, Math.round(min / 5) * 5) });
+  if (min < 80) return K('about an hour');
+  if (min < 150) return tr(cap ? 'About {n} hours' : 'about {n} hours', { n: locNum(Math.round(min / 30) / 2) });
+  const lo = Math.max(2, Math.round(min / 60 - 0.5));
+  return tr('{n} to {m} hours, over as many sittings as you like', { n: lo, m: lo + 1 });
+}
+function compactTime(min) {   // "15 min", "1.5 h", "3+ h": the card chip's time
+  if (min < 55) return tr('{n} min', { n: Math.max(2, min < 4 ? Math.round(min) : Math.round(min / 5) * 5) });
+  if (min < 150) return tr('{n} hr', { n: locNum(Math.max(1, Math.round(min / 30) / 2)) });
+  return tr('{n} hr', { n: locNum(Math.max(2, Math.round(min / 60 - 0.5))) + '+' });
+}
+function sizeBadge(l) {   // six small squares filled to the tier, then the name: sage, never red or amber
+  const b = el('span', 'hg-size'), t = tierNo(l);
+  for (let k = 1; k <= 6; k++) b.appendChild(el('i', k <= t ? 'on' : ''));
+  b.appendChild(document.createTextNode(tierName(l)));
+  return b;
+}
+// the default "next painting": the ramp of docs 11.3, one size down after two abandoned paintings
+function rampNext() {
+  const ic = profile.imagesCompleted;
+  let want = ic <= 2 ? 2 : ic <= 4 ? 3 : ic <= 6 ? 4 : ic === 7 ? 5 : (ic % 2 ? 5 : 4);
+  const started = LEVELS.map((l) => ({ l, s: levelProgressSummary(l) })).filter((e) => !e.s.done && e.s.pct > 0).sort((a, b) => b.s.ts - a.s.ts);
+  if (started.length >= 2 && started[0].s.pct < 0.3 && started[1].s.pct < 0.3) want = Math.max(1, want - 1);
+  const open = LEVELS.filter((l) => { const s = levelProgressSummary(l); return !s.done && s.pct === 0 && !isLocked(l) && l.cat !== 'myphotos' && !isLesson(l); });
+  return open.map((l) => ({ l, d: Math.abs(tierNo(l) - want) })).sort((a, b) => a.d - b.d)[0]?.l || null;
+}
+
 // The daily rotation is a pure function of the day number, so FUTURE days
 // are computable now — which is what lets a reminder scheduled a week out
 // name the actual painting waiting that morning.
@@ -1949,6 +2048,12 @@ function dailyLevelId() {
     localStorage.removeItem('sp_daily_' + (day - 1));   // yesterday's pin
     return id;
   } catch { return dailyLevelIdFor(day); }
+}
+// "Today" for the home grid and hero: a new player's TODAY is the next painted starter or bridge
+// (never a flat vector picture on the very first screen); everyone else keeps the daily pick.
+function todayLevelId() {
+  const st = profile.imagesCompleted < BRIDGE_UNTIL ? nextStarter() : null;
+  return st ? st.id : dailyLevelId();
 }
 // The painting a new player should open next, only while they are still in
 // onboarding. Under NEW_PLAYER_UNTIL finished: the first untouched starter.
@@ -2106,7 +2211,7 @@ function deleteUserLevel(id) {
   if (!confirm(tr('Delete this picture and its progress?'))) return;
   const ul = loadJSON('sp_user_levels', []).filter((l) => l && l.id !== id);
   try { localStorage.setItem('sp_user_levels', JSON.stringify(ul)); } catch { /* ignore */ }
-  localStorage.removeItem('sp_prog_' + id);
+  Engine.Prog.remove(id);
   const i = LEVELS.findIndex((l) => l.id === id);
   if (i >= 0) LEVELS.splice(i, 1);
   thumbCache.clear();
@@ -2127,12 +2232,7 @@ function eventDaysLeft(e) {
 
 // ---------------------------------------------------------------- helpers
 function decodeCells(b64) {
-  try {
-    const bin = atob(b64);
-    const a = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
-    return a;
-  } catch { return new Uint8Array(0); }   // corrupt data → caller falls back
+  return Engine.cellsDecode(b64);   // RLE ("R1:") or legacy one-byte-per-cell; corrupt data gives an empty array
 }
 function hexRGB(hex) {
   return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
@@ -2185,7 +2285,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = (k) => 1 - Math.pow(1 - k, 3);
 // cell-number size as a fraction of cell width; "Larger numbers" is the
 // 50+ accessibility setting (Settings sheet)
-const numberScale = () => (profile.settings.bigNumbers ? 0.58 : 0.44);
+const numberScale = () => (profile.settings.bigNumbers ? 0.66 : 0.54);   // 10.8 / 13.2 px at the 20 px opening zoom
 
 // ---------------------------------------------------------------- sound
 // ASMR-style fill sound: a soft water-droplet tone layered with a whisper of
@@ -2873,19 +2973,19 @@ const G = {
   perColor: [], filledCount: 0, totalCells: 0, done: false,
   selected: 1,
   zoom: 1, panX: 0, panY: 0, minZoom: 0.2, maxZoom: 4,
-  fx: [], twinkles: [], confetti: [],
+  fx: [], twinkles: [],
   armed: null,               // 'bucket' | 'bomb' | 'eraser' | 'brush'
   brushStroke: false,
   camAnim: null, shine: null, inputLocked: false,
+  ceremonyTimers: [],
   replay: null, wayfind: null,
   lastPointer: null,
-  colorCanvas: null, grayCanvas: null, artCanvas: null, revealCanvas: null,
-  previewCanvas: null,
+  board: null,               // Engine.Board: chunked tile renderer, area index, far canvas
 };
 
 const board = $('board');
 const ctx = board.getContext('2d', { alpha: false });   // opaque = faster compositing
-let dpr = 1, vw = 0, vh = 0;
+let dpr = 1, vw = 0, vh = 0, boardRect = { left: 0, top: 0, width: 0, height: 0 };
 let needRender = true;   // idle-skip: draw only when something changed/animates
 let bgGrad = null;       // soft pastel wash behind the grid (frosted UI blurs it)
 
@@ -2893,9 +2993,10 @@ function resizeBoard() {
   // cap at 2x: 3x devices push ~2.25x more pixels for imperceptible gain
   dpr = Math.min(devicePixelRatio || 1, 2);
   needRender = true;
-  vw = innerWidth; vh = innerHeight;
-  board.width = vw * dpr; board.height = vh * dpr;
-  board.style.width = vw + 'px'; board.style.height = vh + 'px';
+  const win = $('boardWin');   // the canvas is the board window only: header and tray sit outside it
+  vw = win.clientWidth || innerWidth; vh = win.clientHeight || innerHeight;
+  board.width = Math.round(vw * dpr); board.height = Math.round(vh * dpr);
+  boardRect = board.getBoundingClientRect();
   bgGrad = ctx.createLinearGradient(0, 0, vw * 0.3, vh);
   if (profile.settings.dark) {
     bgGrad.addColorStop(0, '#191a20');
@@ -2906,8 +3007,17 @@ function resizeBoard() {
     bgGrad.addColorStop(0.5, '#ffffff');
     bgGrad.addColorStop(1, '#f1f4ec');
   }
+  if (G.level && G.board) refit();
+}
+function refit() {   // the window changed size: the fitted picture follows it
+  const { width: W, height: H } = G.level, was = G.zoom <= G.minZoom * 1.001;
+  G.fitZ = Math.min((vw - 16) / (W * CP), (vh - 16) / (H * CP));
+  G.minZoom = G.fitZ; G.maxZoom = Math.max(48 / CP, G.fitZ);
+  if (was) G.zoom = G.fitZ;
+  clampCamera();
 }
 addEventListener('resize', () => { resizeBoard(); if (G.level) clampCamera(); });
+addEventListener('scinsets', () => { resizeBoard(); if (G.level) clampCamera(); });   // native edge-to-edge insets changed
 
 // ---------------------------------------------------------------- level setup
 // ---- rewarded catalog gate: the newest half of each shelf is ad-locked.
@@ -3034,10 +3144,10 @@ let pendingUnlock = null;
 function applyUnlockConnectivity() {
   const offline = !navigator.onLine;
   $('unlockCopy').textContent = offline
-    ? 'You’re offline right now. Reconnect to watch a short video and open this one — everything already open still paints just fine.'
+    ? 'You’re offline right now. Reconnect to watch a short video and open this one. Everything already open still paints just fine.'
     : 'Watch a short video to paint it during this visit. Finish it and it’s yours to keep.';
   const btn = $('unlockWatch');
-  $('unlockWatchTxt').textContent = tr(offline ? 'No connection' : 'Watch & Paint Now');
+  $('unlockWatchTxt').textContent = tr(offline ? 'No connection' : 'Watch and paint');
   btn.disabled = offline;
 }
 for (const evt of ['online', 'offline']) {
@@ -3054,7 +3164,7 @@ function startUnlock(level) {
     sessionUnlocks.add(level.id);       // this visit only — relocks next launch unless finished
     // `kept` is true only for a painting the player has finished
     Analytics.track('unlock_done', { id: level.id, kept: !!levelProgressSummary(level).done, placement: 'rewarded_unlock' });
-    toast(tr('{name} is open — enjoy your visit', { name: level.name }));
+    toast(tr('{name} is open. Enjoy your visit', { name: level.name }));
     openLevel(level, { noAd: true });   // they just watched one
   });
 }
@@ -3075,14 +3185,38 @@ function offerUnlock(level) {
   pendingUnlock = level;
   const cv = $('unlockThumb');
   cv.width = level.width; cv.height = level.height;
-  drawThumb(cv, level, false);                 // B&W tease of the painting
+  drawThumb(cv, level, true);                  // colour thumbnail (instant, from the cells) ...
+  const tu = thumbOf(level);                   // ... then the painted 384 px WebP when there is one
+  if (tu) {
+    const im = new Image();
+    im.onload = () => {
+      if (pendingUnlock !== level) return;
+      cv.width = 320; cv.height = 320;
+      const c2 = cv.getContext('2d'), sc = Math.max(320 / im.naturalWidth, 320 / im.naturalHeight);
+      c2.drawImage(im, (320 - im.naturalWidth * sc) / 2, (320 - im.naturalHeight * sc) / 2, im.naturalWidth * sc, im.naturalHeight * sc);
+    };
+    im.src = tu;
+  }
   $('unlockTitle').textContent = level.name;
   applyUnlockConnectivity();
   $('unlockSheet').classList.add('open');
   Analytics.track('unlock_offer', { id: level.id, offline: !navigator.onLine });
 }
 
+function noteRepaint(levels) {   // remember the paintings whose unfinished progress an art swap is about to restart
+  try {
+    for (const lv of levels) {
+      const rec = Engine.Prog.mem.get(lv.id);
+      if (rec && !rec.done && (((rec.v | 0) || 1) !== ((lv.artV | 0) || 1))) {
+        const a = profile.repaintedIds || (profile.repaintedIds = []);
+        if (!a.includes(lv.id)) a.push(lv.id);
+        saveSoon();
+      }
+    }
+  } catch { /* never block boot */ }
+}
 function openLevel(level, opts) {
+  leaveWinState();
   if (isLocked(level)) { offerUnlock(level); return; }
   // The interstitial gate lives HERE, not at the twelve call sites, so a
   // new way of opening a painting cannot silently skip it — or silently
@@ -3094,8 +3228,16 @@ function openLevel(level, opts) {
     return;
   }
   profile.levelOpens = (profile.levelOpens || 0) + 1;
-  if (!profile.openedIds.includes(level.id)) profile.openedIds.push(level.id);
+  if (profile.repaintedIds && profile.repaintedIds.includes(level.id)) {   // a remote art swap restarted this painting: say so once
+    profile.repaintedIds = profile.repaintedIds.filter((x) => x !== level.id);
+    setTimeout(() => toast(tr('This painting has been repainted in more detail. It starts fresh.')), 900);
+  }
+  // the welcome painting is a lesson: it counts for neither the ad rule nor the review ask
+  if (!isLesson(level) && !profile.openedIds.includes(level.id)) profile.openedIds.push(level.id);
+  setLessonMode(isLesson(level) && !profile.welcomeDone);
+  $('game').classList.toggle('lesson', isLesson(level));
   Telemetry.onOpen(level);
+  if (G.level && G.cells && G.level.id !== level.id) saveProgress(false);   // the painting we are leaving
   G.level = level;
   G.cells = decodeCells(level.cells);
   const W = level.width, H = level.height;
@@ -3103,9 +3245,9 @@ function openLevel(level, opts) {
 
   // restore progress — treat saved data as untrusted: any corruption falls
   // back to a fresh grid, and counts are ALWAYS recomputed from the cells
-  const saved = loadJSON('sp_prog_' + level.id, null);
-  G.filled = saved ? decodeCells(saved.f) : new Uint8Array(W * H);
-  if (G.filled.length !== W * H) G.filled = new Uint8Array(W * H);
+  const saved = progFor(level);
+  G.filled = saved ? Engine.Prog.filledArray(saved, G.cells) : null;
+  if (!G.filled || G.filled.length !== W * H) G.filled = new Uint8Array(W * H);
   G.done = !!(saved && saved.done);
   G.filledList = [];
   G.perColor = new Array(level.palette.length + 1).fill(0);
@@ -3121,7 +3263,7 @@ function openLevel(level, opts) {
   // order was recorded) go first, in a synthesised order
   {
     const seen = new Uint8Array(G.filled.length), rec = [];
-    for (const i of saved && saved.o ? decodeOrder(saved.o, G.filled.length) : []) {
+    for (const i of saved && saved.o ? Engine.orderFromBytes(saved.o, G.filled.length) : []) {
       if (i >= 0 && i < seen.length && G.filled[i] && !seen[i]) { seen[i] = 1; rec.push(i); }
     }
     const rest = G.filledList.filter((i) => !seen[i]);
@@ -3130,140 +3272,88 @@ function openLevel(level, opts) {
     G.filledList = lead.concat(rec);
   }
 
-  buildLayers();
+  buildBoard();
+  Object.assign(G, { pat: null, wrongN: 0, colourN: 0, findList: null, lastCells: null, frameKey: '', frameA: -1, frameBox: null,
+    open: null, diveIdleAt: 0, fling: null, glass: null, glassTool: false, edge: null, hintDive: false, wayfind: null, wayfindHit: null });
+  $('btnGlass').classList.remove('on'); closeMore(); coach('');
+  $('gName').textContent = level.name;
   buildPalette();
-
-  // camera: fit whole picture, biased above the palette bar
-  const fitZ = Math.min(vw / (W * CP), (vh * 0.68) / (H * CP)) * 0.94;
-  G.minZoom = fitZ * 0.85;
-  G.maxZoom = Math.max(48 / CP, fitZ * 3);
-  // OPEN WHERE THE GAME IS PLAYABLE. Fitting the whole picture on screen
-  // put an 84-cell grid at 5.8px per cell on a phone — below every
-  // threshold in render(): numbers need 14px, grid lines need 5px AND the
-  // preview off, and previewAlpha hits a fully-opaque 1 under 10px. So a
-  // painting opened as a grey blob with no numbers, no grid and no
-  // selection highlight, while the tutorial said "tap the cells numbered
-  // 1". Taps registered; nothing visible happened. It read as broken.
-  // Now the opening zoom is at least NUM_ZOOM_PX per cell, so the first
-  // thing on screen is a numbered, paintable board. Zooming out to the
-  // whole-picture view still works — minZoom is unchanged.
-  // Open on the WHOLE PICTURE, then glide in to a paintable zoom. Both
-  // extremes are wrong on their own: fitting the picture puts an 84-cell
-  // grid at 5.8px on a phone, below every threshold in render() — no
-  // numbers, no grid, no selection highlight, so taps register and nothing
-  // visible happens and the app reads as broken. Opening at 16px fixes
-  // that but drops the player into a wall of numerals with no idea what
-  // they are painting. So: show the picture for a beat to orient, then fly
-  // to NUM_ZOOM_PX where the numbers live. Resumed levels skip this and
-  // restore the saved camera below.
-  const NUM_ZOOM_PX = 16;                 // 14 is render()'s threshold
-  G.zoom = fitZ;
-  G.panX = (vw - W * CP * fitZ) / 2;
-  G.panY = (vh * 0.78 - H * CP * fitZ) / 2 + vh * 0.04;
-  G.introZoom = (fitZ * CP < 14) ? Math.max(fitZ, NUM_ZOOM_PX / CP) : 0;
-
-  // the orienting glide: whole picture -> paintable zoom, centred
-  if (G.introZoom && !(saved && saved.cam)) {
-    const z = G.introZoom;
-    setTimeout(() => {
-      if (!G.level || G.level.id !== level.id || G.filledCount) return;
-      flyCamera(z, (vw - W * CP * z) / 2,
-                (vh * 0.78 - H * CP * z) / 2 + vh * 0.04, 900);
-    }, 850);
-  }
-
-  // resume where the player left off (camera + selected color)
+  // resume where the player left off (selected colour)
   if (saved && !G.done && saved.sel && G.perColor[saved.sel] < level.palette[saved.sel - 1].count) {
     selectColor(saved.sel);
   } else {
     autoSelectColor(true);
   }
-  if (saved && !G.done && saved.cam && G.filledCount > 0) {
-    G.zoom = saved.cam.z; G.panX = saved.cam.x; G.panY = saved.cam.y;
-    clampCamera();
-  }
-
-  G.fx = []; G.twinkles = []; G.confetti = [];
+  G.fx = []; G.twinkles = [];
   G.armed = null; G.brushStroke = false; G.camAnim = null; G.shine = null;
   G.inputLocked = false;
+  applyGameClasses();
+  showScreen('game');
+  resizeBoard();       // the canvas is the board window: measure it now that the screen is showing
+
+  // camera. The painting opens as the WHOLE PICTURE (finished, in colour, for 1.2 s), then dives in to paint
+  // (docs/painting_v2/DESIGN.md 5.2). A resumed painting restores its saved view and colour with no beat.
+  {
+    const cam = camFor(fitPx(), W / 2, H / 2);
+    G.zoom = cam.z; G.panX = cam.x; G.panY = cam.y;
+    if (saved && !G.done && saved.cam && G.filledCount > 0) {
+      G.zoom = saved.cam.z; G.panX = saved.cam.x; G.panY = saved.cam.y;
+      clampCamera();
+    } else {
+      G.open = isLesson(level) ? null : { t0: performance.now() };   // the welcome screen already showed the picture
+      if (!isLesson(level) && tierNo(level) >= 4) {
+        const k = level.palette.length, px = levelPixels(level);
+        coach([tierName(level) + ' · ' + tr('{n} pixels', { n: locNum(px) }) + ' · ' + tr('{k} colours', { k }), timeLabel(levelMinutes(level), true) + '. ' + tr('Saves by itself') + '.'], 5200);
+        Analytics.track('long_caption_shown', { skipped: false });
+      }
+    }
+    turnToColour(G.selected);
+    if (saved && saved.pg > 0) { $('palette').scrollLeft = saved.pg * $('palette').clientWidth; }
+    G.palPageSeen = palPageNow();
+  }
   updateToolButtons(); updateCoinUI(); updateProgressBar();
+  refreshLast(); drawMini(performance.now(), true);
   needRender = true;
   G.openedAt = Date.now();
-  Analytics.track('level_start', { id: level.id, pct: G.filledCount / G.totalCells });
-  showScreen('game');
+  Analytics.track('level_start', { id: level.id, pct: G.filledCount / G.totalCells, tier: tierNo(level) });
+  if (G.filledCount > 0 && !G.done) Analytics.track('resume', { pct: Math.round((G.filledCount / G.totalCells) * 100), days_since: 0, source: 'reopen' });
   FTUE.start();
+  applyGameClasses();
 }
 
 function updateProgressBar() {
   $('lvlProgress').firstElementChild.style.width =
     G.totalCells ? `${(G.filledCount / G.totalCells) * 100}%` : '0%';
+  $('gMeta').textContent = G.totalCells ? `${tierName(G.level)} · ${Math.floor((G.filledCount / G.totalCells) * 100)}%` : '';
+  updateBoardLabel();
+}
+// S12 (docs DESIGN 14): the board and the tiles have names for a screen reader. The board's label changes on a colour change and every 5%.
+function updateBoardLabel(force) {
+  if (!G.level || !G.totalCells) return;
+  const pct = Math.floor((G.filledCount / G.totalCells) * 100), bucket = Math.floor(pct / 5), key = G.level.id + ':' + bucket + ':' + G.selected;
+  if (!force && key === G._boardLabelKey) return;
+  G._boardLabelKey = key;
+  $('board').setAttribute('role', 'img');
+  $('board').setAttribute('aria-label', tr('{name}, {n}% painted', { name: G.level.name, n: bucket * 5 }) + (G.selected ? ', ' + tr('colour {n} selected', { n: G.selected }) : ''));
+}
+function tileLabel(b, n) {
+  const p = G.level && G.level.palette[n - 1]; if (!p) return;
+  const left = p.count - G.perColor[n];
+  b.setAttribute('aria-label', left <= 0 ? tr('Colour {n}, done', { n }) : tr('Colour {n}, {left} left', { n, left: locNum(left) }) + (G.selected === n ? ', ' + tr('selected') : ''));
 }
 
-function buildLayers() {
+// The renderer for the open painting: chunked 32x32-cell tiles, one far canvas, an area index.
+// No full-size layers: memory does not grow with the board (Engine.Board, docs/painting_v2/DESIGN.md 13).
+function buildBoard() {
   const { width: W, height: H, palette } = G.level;
-
-  // 1px-per-cell flat color + ghost gray canvases — written as raw pixel
-  // buffers: one putImageData instead of ~7k fillRect calls each
-  G.colorCanvas = makeCanvas(W, H);
-  G.grayCanvas = makeCanvas(W, H);
-  const cc = G.colorCanvas.getContext('2d'), gc = G.grayCanvas.getContext('2d');
-  const rgb = palette.map((p) => hexRGB(p.hex));
-  const paper = palette.map((p) => paperRGB(p.hex));   // unfilled cells: paper white + faint own-colour tint
-  G.numberInk = null;                                   // one ink for every cell (CELL_INK)
-  const cimg = cc.createImageData(W, H), gimg = gc.createImageData(W, H);
-  const cd = cimg.data, gd = gimg.data;
-  for (let i = 0; i < G.cells.length; i++) {
-    const n = G.cells[i];
-    if (!n) continue;
-    const o = i * 4, [r, g, b] = rgb[n - 1], pp = paper[n - 1];
-    cd[o] = r; cd[o + 1] = g; cd[o + 2] = b; cd[o + 3] = 255;
-    gd[o] = pp[0]; gd[o + 1] = pp[1]; gd[o + 2] = pp[2]; gd[o + 3] = 255;
-  }
-  cc.putImageData(cimg, 0, 0);
-  gc.putImageData(gimg, 0, 0);
-
-  // full-res artwork layer — painted by applyRevealStyle() per the player's
-  // reveal style: 'painting' (true source art) or 'shimmer' (glitter pixels)
-  const AW = W * CP, AH = H * CP;
-  G.artCanvas = makeCanvas(AW, AH);
-
-  // candy-tile preview: full-res crisp rounded pixels — the zoomed-out view.
-  // GRAYSCALE by design: the far view is a black-and-white image of the
-  // artwork; color exists only where the player has painted (the reveal
-  // layer draws on top), so progress literally colorizes the photo.
-  // Built in three strokes instead of ~7k rounded-rect paths: a 1px-per-cell
-  // grayscale buffer upscaled crisp, then ONE tiled "tile chrome" pattern
-  // (seam corners + bevel catchlight — identical for every tile) composited
-  // source-atop so empty cells stay transparent. Visually equivalent: the
-  // pattern's 16% black seam over gray v equals the old v*0.84 seam tone.
-  G.previewCanvas = makeCanvas(AW, AH);
-  const pv = G.previewCanvas.getContext('2d');
-  const gs = makeCanvas(W, H);
-  const gsc = gs.getContext('2d');
-  const gsimg = gsc.createImageData(W, H);
-  const gsd = gsimg.data;
-  // far view matches the paper-white cells (was 88..240 mid-grey); still a faint B&W image of the art
-  const tone = palette.map((p) => Math.round(196 + luminance(p.hex) * 58));
-  for (let i = 0; i < G.cells.length; i++) {
-    const n = G.cells[i];
-    if (!n) continue;
-    const o = i * 4, v = tone[n - 1];
-    gsd[o] = v; gsd[o + 1] = v; gsd[o + 2] = v; gsd[o + 3] = 255;
-  }
-  gsc.putImageData(gsimg, 0, 0);
-  pv.imageSmoothingEnabled = false;
-  pv.drawImage(gs, 0, 0, AW, AH);
-  pv.imageSmoothingEnabled = true;
-  pv.globalCompositeOperation = 'source-atop';   // never paint empty cells
-  pv.fillStyle = pv.createPattern(makeTileChrome(), 'repeat');
-  pv.fillRect(0, 0, AW, AH);
-  pv.globalCompositeOperation = 'source-over';
-
-  // revealed layer: art shows only where cells are filled (painted by
-  // applyRevealStyle, which also picks the artwork style)
-  G.revealCanvas = makeCanvas(AW, AH);
   if (G.level.art) loadLevelArt(G.level);
-  applyRevealStyle();
+  G.board = new Engine.Board({
+    W, H, cells: G.cells, mask: G.filled, palette, makeCanvas,
+    art: artStyle() === 'painting' ? artReady() : null,
+  });
+  if (document.fonts && document.fonts.load) {
+    document.fonts.load('700 20px Figtree').then(() => { if (G.board) { G.board.dropAtlases(); needRender = true; } }).catch(() => {});
+  }
 }
 
 // ---- reveal styles: 'painting' uncovers the true source artwork;
@@ -3323,72 +3413,10 @@ function artStyle() {
     ? 'painting' : 'shimmer';
 }
 
-function paintShimmerArt(a, W, H, AW, AH) {
-  a.imageSmoothingEnabled = false;
-  a.drawImage(G.colorCanvas, 0, 0, AW, AH);
-  // soft light/dark flow (continuous across color regions = the glitter tell)
-  a.globalCompositeOperation = 'overlay';
-  for (let k = 0; k < 10; k++) {
-    const gx = Math.random() * AW, gy = Math.random() * AH;
-    const r = (0.25 + Math.random() * 0.45) * Math.max(AW, AH);
-    const grad = a.createRadialGradient(gx, gy, 0, gx, gy, r);
-    const light = Math.random() < 0.55;
-    grad.addColorStop(0, light ? 'rgba(255,255,255,.38)' : 'rgba(40,40,70,.30)');
-    grad.addColorStop(1, 'rgba(128,128,128,0)');
-    a.fillStyle = grad; a.fillRect(0, 0, AW, AH);
-  }
-  for (let k = 0; k < 4; k++) {                       // diagonal shine streaks
-    const grad = a.createLinearGradient(0, 0, AW, AH);
-    const c = Math.random() * 0.7 + 0.15;
-    grad.addColorStop(Math.max(0, c - 0.12), 'rgba(255,255,255,0)');
-    grad.addColorStop(c, 'rgba(255,255,255,.30)');
-    grad.addColorStop(Math.min(1, c + 0.12), 'rgba(255,255,255,0)');
-    a.fillStyle = grad; a.fillRect(0, 0, AW, AH);
-  }
-  a.globalCompositeOperation = 'lighter';             // sparkle specks
-  const specks = W * H * 2.2;
-  for (let k = 0; k < specks; k++) {
-    const x = Math.random() * AW, y = Math.random() * AH;
-    const r = 0.6 + Math.random() * 1.8;
-    a.globalAlpha = 0.15 + Math.random() * 0.6;
-    a.fillStyle = '#fff';
-    a.beginPath(); a.arc(x, y, r, 0, 7); a.fill();
-  }
-  a.globalAlpha = 1;
-}
-
+// the reveal style (true art or flat colour) changed, or the art finished loading
 function applyRevealStyle() {
-  if (!G.level || !G.artCanvas) return;
-  const { width: W, height: H } = G.level;
-  const AW = W * CP, AH = H * CP;
-  const a = G.artCanvas.getContext('2d');
-  a.clearRect(0, 0, AW, AH);
-  const img = artStyle() === 'painting' && artReady();
-  if (img) {
-    a.imageSmoothingEnabled = true;
-    a.imageSmoothingQuality = 'high';
-    a.drawImage(img, 0, 0, AW, AH);
-  } else if (profile.settings.revealStyle === 'painting' &&
-             G.level.art && artImages.get(G.level.id) !== null) {
-    // art still decoding: cheap flat placeholder (one drawImage) — the
-    // glitter paint would be thrown away when the image lands anyway
-    a.imageSmoothingEnabled = false;
-    a.drawImage(G.colorCanvas, 0, 0, AW, AH);
-  } else {
-    paintShimmerArt(a, W, H, AW, AH);
-  }
-  a.globalCompositeOperation = 'destination-in';      // clip to the art shape
-  a.imageSmoothingEnabled = false;
-  a.drawImage(G.colorCanvas, 0, 0, AW, AH);
-  a.globalCompositeOperation = 'source-over';
-
-  // re-reveal everything already painted in the new style
-  const r = G.revealCanvas.getContext('2d');
-  r.clearRect(0, 0, AW, AH);
-  for (const i of G.filledList) {
-    const x = (i % W) * CP, y = ((i / W) | 0) * CP;
-    r.drawImage(G.artCanvas, x, y, CP, CP, x, y, CP, CP);
-  }
+  if (!G.level || !G.board) return;
+  G.board.setArt(artStyle() === 'painting' ? artReady() : null); needRender = true;
   needRender = true;
 }
 
@@ -3398,94 +3426,138 @@ function makeCanvas(w, h) {
   return c;
 }
 
-// One CP×CP candy-tile overlay cell: dark seam with rounded-corner cutout +
-// top bevel catchlight. Tiled as a pattern over the whole preview.
-let tileChrome = null;
-function makeTileChrome() {
-  if (tileChrome) return tileChrome;
-  const c = makeCanvas(CP, CP);
-  const t = c.getContext('2d');
-  const rad = CP * 0.22;
-  t.fillStyle = 'rgba(0,0,0,.16)';               // seam tone (v → v*0.84)
-  t.fillRect(0, 0, CP, CP);
-  if (typeof t.roundRect === 'function') {
-    t.globalCompositeOperation = 'destination-out';   // punch the tile face
-    t.beginPath();
-    t.roundRect(0.8, 0.8, CP - 1.6, CP - 1.6, rad);
-    t.fill();
-    t.globalCompositeOperation = 'source-over';
-    t.fillStyle = 'rgba(255,255,255,.10)';       // top bevel catchlight
-    t.beginPath();
-    t.roundRect(2.4, 2.2, CP - 4.8, CP * 0.32, rad * 0.7);
-    t.fill();
-  } else {
-    t.clearRect(0.8, 0.8, CP - 1.6, CP - 1.6);
-  }
-  tileChrome = c;
-  return c;
+// ---------------------------------------------------------------- palette: square tiles in pages (docs 9)
+function palLayout() { const small = innerHeight < 780; return { cols: 6, rows: small ? 1 : 2 }; }   // 6 tiles of 50 px fit a 360 px phone: a 6-colour lesson never pages
+function activeColours() {
+  const keep = profile.settings.keepDone;
+  return G.level.palette.filter((p) => p.count && (keep || G.perColor[p.n] < p.count));
 }
-
-// ---------------------------------------------------------------- palette UI
-function buildPalette() {
-  const pal = $('palette');
+function makeTile(p) {
+  const b = el('button', 'swatch');
+  b.dataset.n = p.n;
+  tileLabel(b, p.n);
+  if (G.pat && G.pat[p.n]) b.classList.add('pat' + G.pat[p.n]);
+  const core = el('div', 'core', String(p.n));
+  core.style.background = p.hex;
+  const ink = textColorOn(p.hex);
+  b.style.color = core.style.color = ink;
+  b.appendChild(core);
+  const ring = el('div', 'ring');
+  ring.style.setProperty('--rf', ink);
+  ring.style.setProperty('--rt', ink === '#fff' ? 'rgba(255,255,255,.18)' : 'rgba(36,38,31,.18)');
+  b.appendChild(ring);
+  b.appendChild(el('span', 'left'));
+  // a long press shows the exact count, with the locale's thousands separators
+  let t = 0, shown = false;
+  b.addEventListener('pointerdown', () => { shown = false; clearTimeout(t); t = setTimeout(() => { shown = true; showPalTip(b, p.n); }, 450); });
+  const stop = () => { clearTimeout(t); if (shown) setTimeout(() => $('palTip').classList.remove('on'), 1400); };
+  b.addEventListener('pointerup', stop); b.addEventListener('pointercancel', stop); b.addEventListener('pointerleave', () => clearTimeout(t));
+  b.addEventListener('click', () => { if (shown) { shown = false; return; } Sound.ac(); selectColor(p.n); Sound.preview(p.n); });
+  return b;
+}
+function showPalTip(b, n) {
+  const left = G.level.palette[n - 1].count - G.perColor[n];
+  const r = b.getBoundingClientRect(), tip = $('palTip');
+  let loc; try { loc = window.LANG && window.LANG !== 'en' ? window.LANG : undefined; } catch { loc = undefined; }
+  tip.textContent = tr('{n} to go', { n: left.toLocaleString(loc) });
+  tip.style.left = Math.min(innerWidth - 60, Math.max(60, r.left + r.width / 2)) + 'px'; tip.style.top = (r.top - 8) + 'px';
+  tip.classList.add('on'); Haptic.go(10);
+}
+function buildPalette(keepPage) {
+  const pal = $('palette'), prev = pal.scrollLeft;
   pal.replaceChildren();
-  // incomplete colors first; finished ones rest at the end of the bar
-  const ordered = [...G.level.palette].sort((a, b) =>
-    ((G.perColor[a.n] >= a.count) - (G.perColor[b.n] >= b.count)) || (a.n - b.n));
-  for (const p of ordered) {
-    const b = el('button', 'swatch');
-    b.dataset.n = p.n;
-    b.appendChild(el('div', 'ring'));
-    const core = el('div', 'core', String(p.n));
-    core.style.background = p.hex;
-    core.style.color = textColorOn(p.hex);
-    b.appendChild(core);
-    b.appendChild(el('span', 'left'));
-    b.addEventListener('click', () => { Sound.ac(); selectColor(p.n); Sound.preview(p.n); });
-    pal.appendChild(b);
+  if (!keepPage || !G.pat) G.pat = computePatterns(G.level);
+  const L = palLayout(), per = L.cols * L.rows, list = activeColours();
+  G.palPer = per; G.palPages = Math.max(1, Math.ceil(list.length / per));
+  for (let k = 0; k < G.palPages; k++) {
+    const pg = el('div', 'palpage'); pg.style.setProperty('--pcols', L.cols);
+    for (const c of list.slice(k * per, (k + 1) * per)) pg.appendChild(makeTile(c));
+    pal.appendChild(pg);
   }
-  for (const p of G.level.palette) updateSwatch(p.n);
+  for (const c of list) updateSwatch(c.n);
+  if (G.selected) { const t = document.querySelector(`.swatch[data-n="${G.selected}"]`); if (t) t.classList.add('sel'); }
+  if (keepPage) pal.scrollLeft = Math.min(prev, Math.max(0, (G.palPages - 1) * pal.clientWidth));
+  updatePalMeta();
+}
+function palPageNow() { const pal = $('palette'); return pal.clientWidth ? Math.round(pal.scrollLeft / pal.clientWidth) : 0; }
+function updatePalMeta() {
+  const dots = $('palDots'), n = G.palPages || 1;
+  if (dots.childElementCount !== n) { dots.replaceChildren(); for (let k = 0; k < n; k++) dots.appendChild(el('i')); }
+  const cur = palPageNow();
+  [...dots.children].forEach((d, k) => d.classList.toggle('on', k === cur));
+  dots.style.visibility = n > 1 ? 'visible' : 'hidden';
+  const done = G.level.palette.filter((p) => p.count && G.perColor[p.n] >= p.count).length;
+  $('palDone').textContent = done ? tr('{n} done', { n: done }) : '';
+}
+$('palette').addEventListener('scroll', () => {
+  if (!G.level) return;
+  const k = palPageNow();
+  if (k !== G.palPageSeen) { G.palPageSeen = k; updatePalMeta(); Analytics.track('palette_page', { page: k, pages: G.palPages }); }
+}, { passive: true });
+function turnToColour(n) {
+  const tiles = [...document.querySelectorAll('.swatch')], k = tiles.findIndex((t) => +t.dataset.n === n);
+  if (k < 0) return;
+  const pal = $('palette'), page = Math.floor(k / (G.palPer || 12));
+  if (page !== palPageNow()) pal.scrollTo({ left: page * pal.clientWidth, behavior: REDUCED_MOTION ? 'auto' : 'smooth' });
 }
 function updateSwatch(n) {
   const b = document.querySelector(`.swatch[data-n="${n}"]`);
   if (!b || !G.level) return;
   const p = G.level.palette[n - 1];
   if (!p || !p.count) return;
-  const pct = Math.round((G.perColor[n] / p.count) * 100);
-  b.querySelector('.ring').style.background =
-    `conic-gradient(var(--accent) ${pct}%, var(--ring-track) ${pct}%)`;
+  const have = G.perColor[n], left = p.count - have, done = left <= 0;
+  if (left <= 20 || (left & 7) === 0) tileLabel(b, n);   // not on every cell of a big colour
+  b.querySelector('.ring').style.setProperty('--pct', Math.round((have / p.count) * 100) + '%');
   const wasDone = b.classList.contains('done');
-  const done = G.perColor[n] >= p.count;
   b.classList.toggle('done', done);
   const core = b.querySelector('.core');
-  if (done) { if (!core.firstElementChild) core.replaceChildren(icon('check')); }
-  else core.textContent = p.n;
+  if (done) { if (!core.querySelector('.ic')) core.replaceChildren(icon('check')); }
+  else if (core.firstElementChild || core.textContent !== String(p.n)) core.textContent = p.n;
   const lb = b.querySelector('.left');
-  if (lb) lb.textContent = tr('{n} left', { n: p.count - G.perColor[n] });
+  if (lb) lb.textContent = !done && left <= 20 ? tr('{n} to go', { n: left }) : '';   // a number only when 20 or fewer remain
+  b.classList.toggle('nocount', done || left > 20);
   if (done && !wasDone) {
-    b.classList.add('justDone');
-    setTimeout(() => {
-      b.classList.remove('justDone');
-      if (b.parentElement) b.parentElement.appendChild(b);   // rest at the end
-    }, 620);
+    if (profile.settings.keepDone) { updatePalMeta(); return; }
+    b.classList.add('leaving');
+    setTimeout(() => { if (G.level) buildPalette(true); }, 340);   // the finished tile leaves and the rest close up
   }
 }
 function selectColor(n) {
   G.selected = n;
+  if (G.board) G.board.setSelected(n);
   needRender = true;
-  document.querySelectorAll('.swatch').forEach((s) =>
-    s.classList.toggle('sel', +s.dataset.n === n));
-  const b = document.querySelector(`.swatch[data-n="${n}"]`);
-  if (b) b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  document.querySelectorAll('.swatch').forEach((s) => { s.classList.toggle('sel', +s.dataset.n === n); tileLabel(s, +s.dataset.n); });
+  updateBoardLabel();
+  turnToColour(n);
+  if (G.level) { refreshLast(); drawMini(performance.now(), true); }
 }
+function visibleRange() {
+  const { width: W, height: H } = G.level, px = CP * G.zoom;
+  return { x0: Math.max(0, Math.floor(-G.panX / px)), y0: Math.max(0, Math.floor(-G.panY / px)),
+    x1: Math.min(W - 1, Math.floor((vw - G.panX) / px)), y1: Math.min(H - 1, Math.floor((vh - G.panY) / px)) };
+}
+// next colour: the unfinished colour with most unpainted cells in the window right now, else the lowest number
 function autoSelectColor(initial) {
-  const pal = G.level.palette;
-  const start = initial ? 0 : G.selected % pal.length;
-  for (let k = 0; k < pal.length; k++) {
-    const n = ((start + k) % pal.length) + 1;
-    if (G.perColor[n] < pal[n - 1].count) { selectColor(n); return true; }
+  const pal = G.level.palette, un = pal.filter((p) => p.count && G.perColor[p.n] < p.count);
+  if (!un.length) return false;
+  let pick = un[0].n;
+  if (!initial && G.board) {
+    const v = visibleRange(), W = G.level.width, cnt = new Int32Array(pal.length + 1);
+    for (let y = v.y0; y <= v.y1; y++) for (let x = v.x0; x <= v.x1; x++) { const i = y * W + x, c = G.cells[i]; if (c && !G.filled[i]) cnt[c]++; }
+    let bc = 0; for (const p of un) if (cnt[p.n] > bc) { bc = cnt[p.n]; pick = p.n; }
   }
-  return false;
+  selectColor(pick);
+  return true;
+}
+// a wrong number never buzzes or flashes red: the cell nudges, the colour's own tile bobs once
+function wrongTap(i) {
+  const n = G.cells[i];
+  G.fx.push({ kind: 'nudge', i, t0: performance.now() });
+  const t = document.querySelector(`.swatch[data-n="${n}"]`);
+  if (t) { t.classList.remove('bob'); void t.offsetWidth; t.classList.add('bob'); setTimeout(() => t.classList.remove('bob'), 520); }
+  else { const d = $('palDots'); d.classList.remove('pulse'); void d.offsetWidth; d.classList.add('pulse'); }
+  if ((G.wrongN = (G.wrongN || 0) + 1) <= 20) Analytics.track('wrong_tap', { cell_px: Math.round(G.zoom * CP), n_in_painting: G.wrongN });
+  needRender = true;
 }
 
 // ---------------------------------------------------------------- fill / erase
@@ -3498,9 +3570,18 @@ function fillCell(i, opts = {}) {
   G.perColor[n]++;
   Telemetry.per && Telemetry.per.cells++;
   Telemetry.onFill();
-  const W = G.level.width, x = (i % W) * CP, y = ((i / W) | 0) * CP;
-  G.revealCanvas.getContext('2d').drawImage(G.artCanvas, x, y, CP, CP, x, y, CP, CP);
-  G.fx.push({ kind: 'pop', i, t0: performance.now() + (opts.delay || 0) });
+  G.board.fill(i);
+  const nowT = performance.now();
+  if (opts.drag) { G.fx.push({ kind: 'sheen', i, t0: nowT }); Haptic.tick(4, 70); }
+  else G.fx.push({ kind: 'pop', i, t0: nowT + (opts.delay || 0) });
+  if (G.fx.length > 80) G.fx.splice(0, G.fx.length - 80);
+  const ai = G.board.areas.areaOf[i];
+  if (ai >= 0 && G.board.areaLeft[ai] === 0 && G.board.areas.size[ai] >= 4 && !opts.batch) {   // a connected patch is finished
+    G.fx.push({ kind: 'areaSweep', a: ai, t0: nowT });
+    if (nowT - (G.lastSweepAt || 0) > 250) { G.lastSweepAt = nowT; if (!opts.quiet) Sound.sweep(); }
+    Haptic.go(10);
+  }
+  if (n === G.selected) refreshLast();
   needRender = true;
   if (!opts.quiet) Sound.tick(n);
   if (!profile.firstFillAt) {      // activation: the very first cell ever painted
@@ -3513,8 +3594,12 @@ function fillCell(i, opts = {}) {
     FTUE.onFill();
   }
   if (G.perColor[n] >= G.level.palette[n - 1].count && !opts.suppressAdvance) {
-    Sound.colorDone();
+    Sound.colorDone(); Haptic.go(15);
+    G.fx.push({ kind: 'colourSweep', t0: nowT });
+    G.colourN = (G.colourN || 0) + 1;
+    Analytics.track('colour_done', { n, order: G.colourN, s: Math.round((Date.now() - (G.openedAt || Date.now())) / 1000) });
     if (!autoSelectColor(false)) onLevelComplete();
+    else if (G.colourN <= 3) coach(tr('Next: the {n}s', { n: G.selected }), 2000);
   } else if (G.filledCount >= G.totalCells) {
     onLevelComplete();
   }
@@ -3529,8 +3614,7 @@ function eraseCell(i) {
   G.filledCount--;
   const n = G.cells[i];
   G.perColor[n]--;
-  const W = G.level.width, x = (i % W) * CP, y = ((i / W) | 0) * CP;
-  G.revealCanvas.getContext('2d').clearRect(x, y, CP, CP);
+  G.board.erase(i);
   needRender = true;
   updateSwatch(n);
   updateProgressBar();
@@ -3544,38 +3628,46 @@ function eraseCell(i) {
 const FTUE = {
   active: false, step: 0, fills: 0, frame: 0,
   start() {
-    if (profile.ftueDone || G.done || G.filledCount > 0) return;
+    if (profile.ftueDone || G.done || G.filledCount > 0 || !isLesson(G.level)) return;
     this.active = true; this.step = 1; this.fills = 0;
     $('ftue').classList.add('on');
+    $('game').classList.add('ftue-on');       // tools + zoom buttons hide while the first cells are learned
     $('ftueHand').style.display = '';
-    this.say(tr('Tap the dark cells numbered {n} to paint them', { n: G.selected }));
+    this.say(tr('Tap a {n}', { n: G.selected }));
+    this.lastFillAt = performance.now(); this.demo = 0; Analytics.track('teach_step', { step: 'tap' });
     Analytics.track('ftue_start', {});
   },
-  say(msg) { $('ftueMsg').textContent = msg; },
+  say(msg) {
+    const m = $('ftueMsg');
+    m.textContent = msg;
+    m.style.bottom = '14px';   // the lowest line of the board window; the tray is outside it
+  },
   onFill() {
     if (!this.active) return;
     this.fills++;
     if (this.step === 1 && this.fills >= 3) {
       this.step = 2;
-      this.say('Nice! Now drag your finger across cells to paint fast');
+      this.say(tr('Now slide across')); Analytics.track('teach_step', { step: 'slide' });
     } else if (this.step === 2 && this.fills >= 12) {
       this.step = 3;
       $('ftueHand').style.display = 'none';
-      this.say('Pinch to zoom in · drag to move around');
-      setTimeout(() => this.end(), 4000);
+      this.end();
     }
+    this.lastFillAt = performance.now();
   },
   end() {
     if (!this.active) return;
     this.active = false;
     $('ftue').classList.remove('on');
+    $('game').classList.remove('ftue-on');
     profile.ftueDone = true;
     saveSoon();
-    Analytics.track('ftue_done', { fills: this.fills });
+    Analytics.track('teach_done', { fills: this.fills, ms: Math.round(performance.now() - (G.firstTapAt || performance.now())) });
   },
   // called from the render loop: keep the hand over a real target cell
   positionHand() {
     if (!this.active || this.step >= 3 || (++this.frame % 20)) return;
+    if (this.demo < 3 && performance.now() - this.lastFillAt > 6000 && !gesture) { this.demo++; this.lastFillAt = performance.now(); Analytics.track('teach_demo', { n: this.demo }); const d = G.board && (() => { let b = -1; for (let i = 0; i < G.cells.length; i++) if (G.cells[i] === G.selected && !G.filled[i]) { b = i; break; } return b; })(); if (d >= 0) fillCell(d, { touch: true }); }
     const W = G.level.width;
     const cx = (vw / 2 - G.panX) / G.zoom / CP, cy = (vh / 2 - G.panY) / G.zoom / CP;
     let best = -1, bestD = Infinity;
@@ -3652,21 +3744,28 @@ function updateToolButtons() {
     btn.classList.toggle('armed', G.armed === key);
   }
   $('btnEraser').classList.toggle('armed', G.armed === 'eraser');
+  const gate = ic >= 1 || b.bucket > 3 || b.hint > 3 || (G.level && G.level.cat !== 'starter') || profile.openedIds.length > 3;   // painting 3 and on
+  $('btnBucket').style.display = $('btnHint').style.display = gate ? '' : 'none';
+  $('btnMore').style.display = (gate || b.bomb > 0 || b.brush > 0) ? '' : 'none';
+  $('btnMore').classList.toggle('armed', G.armed === 'bomb' || G.armed === 'brush' || G.armed === 'eraser');
 }
 function armTool(key) {
   const ic = profile.imagesCompleted;
   if (key === 'bomb' && ic < UNLOCKS.bomb && profile.boosters.bomb === 0) {
-    toast(tr('Paint {n} more picture(s) to unlock THE BOMB — or grab one with a video', { n: UNLOCKS.bomb - ic }));
+    toast(tr('Paint {n} more picture(s) to unlock THE BOMB, or grab one with a video', { n: UNLOCKS.bomb - ic }));
     openStore(); return;
   }
   if (key === 'brush' && ic < UNLOCKS.brush && profile.boosters.brush === 0) {
-    toast(tr('Paint {n} more picture(s) to unlock the Brush — or grab one with a video', { n: UNLOCKS.brush - ic }));
+    toast(tr('Paint {n} more picture(s) to unlock the Brush, or grab one with a video', { n: UNLOCKS.brush - ic }));
     openStore(); return;
   }
   if (key !== 'eraser' && profile.boosters[key] === 0) { openStore(); return; }
   G.armed = G.armed === key ? null : key;
   if (G.armed === 'hint') { useHint(); G.armed = null; }
   updateToolButtons();
+  const ARM_COACH = { bucket: 'Tap an area to fill it', bomb: 'Tap to clear a circle of cells', brush: 'Drag to paint any colour', eraser: 'Tap cells to take the paint off' };
+  if (G.armed && ARM_COACH[G.armed]) coach(tr(ARM_COACH[G.armed]), 0, () => { G.armed = null; updateToolButtons(); coach(''); });
+  else if (!G.armed) coach('');
 }
 function useHint() {
   if (profile.boosters.hint <= 0) { openStore(); return; }
@@ -3717,34 +3816,345 @@ function useBombAt(i) {
 }
 
 // ---------------------------------------------------------------- camera
-function clampCamera() {
-  const { width: W, height: H } = G.level;
+function clampCamera(loose) {
   G.zoom = clamp(G.zoom, G.minZoom, G.maxZoom);
-  const aw = W * CP * G.zoom, ah = H * CP * G.zoom;
-  const mx = vw * 0.5, my = vh * 0.5;   // let the art roam but keep it on screen
-  G.panX = clamp(G.panX, mx - aw, vw - mx);
-  G.panY = clamp(G.panY, my - ah, vh - my);
+  const c = clampPan(G.zoom, G.panX, G.panY, loose);
+  G.panX = c.x; G.panY = c.y;
 }
-function flyCamera(z, px, py, dur, cb) {
+function flyCamera(z, px, py, dur, cb, io) {
   G.camAnim = {
     t0: performance.now(), dur,
     from: { z: G.zoom, x: G.panX, y: G.panY },
-    to: { z, x: px, y: py }, cb,
+    to: { z, x: px, y: py }, cb, io,
   };
 }
 function stepCamera(now) {
   const a = G.camAnim;
   if (!a) return;
-  const k = ease(clamp((now - a.t0) / a.dur, 0, 1));
+  const k = (a.io ? easeIO : ease)(clamp((now - a.t0) / a.dur, 0, 1));
   G.zoom = a.from.z + (a.to.z - a.from.z) * k;
   G.panX = a.from.x + (a.to.x - a.from.x) * k;
   G.panY = a.from.y + (a.to.y - a.from.y) * k;
-  if (k >= 1) { G.camAnim = null; a.cb && a.cb(); }
+  needRender = true;
+  if (now - a.t0 >= a.dur) { G.camAnim = null; a.cb && a.cb(); }
+}
+
+// ================================================================ Painting v2 (build 19)
+// docs/painting_v2/DESIGN.md: the board is a window, zoom stops, the dive, the glass, the mini
+// picture, Find, rings, palette pages. Everything here is free: no booster, coin or ad is touched.
+const easeIO = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const msFor = (ms) => (REDUCED_MOTION ? 120 : ms);
+const DIVE_MS = 450;
+const paintPx = () => (profile.settings.bigNumbers ? 28 : 24);
+const fitPx = () => G.fitZ * CP;
+const bpt = (e) => ({ x: e.clientX - boardRect.left, y: e.clientY - boardRect.top });
+
+// zoom stops in px per cell, ascending: Picture (fitted), 8, 16, Paint, 40. A stop at or below the fitted size is skipped.
+function stopList() {
+  const out = [fitPx()];
+  for (const s of [8, 16, paintPx(), 40]) if (s > out[out.length - 1] * 1.15) out.push(s);
+  return out;
+}
+function stopIndexAt(z) {
+  const px = z * CP, st = stopList();
+  let k = 0; for (let i = 0; i < st.length; i++) if (px >= st[i] * 0.94) k = i;
+  return k;
+}
+const REST_MARGIN = 24, BAND = 24;   // B6: at rest the board's edge may sit 24 px inside the window; a finger may pull a further 24 px (rubber band)
+function clampPan(z, x, y, loose) {
+  const { width: W, height: H } = G.level;
+  const aw = W * CP * z, ah = H * CP * z, m = REST_MARGIN, b = loose ? BAND : 0;
+  return {
+    x: aw <= vw - 15.9 ? (vw - aw) / 2 : clamp(x, vw - m - b - aw, m + b),
+    y: ah <= vh - 15.9 ? (vh - ah) / 2 : clamp(y, vh - m - b - ah, m + b),
+  };
+}
+function settleCamera(dur) {   // ease the board back inside the rest limit after a finger let go past it
+  if (!G.level) return false;
+  const c = clampPan(G.zoom, G.panX, G.panY);
+  if (Math.abs(c.x - G.panX) < 0.5 && Math.abs(c.y - G.panY) < 0.5) return false;
+  flyCamera(G.zoom, c.x, c.y, REDUCED_MOTION ? 60 : (dur || 160), null, false);
+  return true;
+}
+function camFor(px, cx, cy) {       // zoom px per cell with world-cell point (cx, cy) at the window centre
+  const z = Math.max(G.minZoom, Math.min(G.maxZoom, px / CP));
+  const c = clampPan(z, vw / 2 - cx * CP * z, vh / 2 - cy * CP * z);
+  return { z, x: c.x, y: c.y };
+}
+function flyToCell(i, px, dur, cb) {
+  const W = G.level.width, c = camFor(px, (i % W) + 0.5, ((i / W) | 0) + 0.5);
+  flyCamera(c.z, c.x, c.y, dur, cb, true);
+}
+function flyToPicture(dur) {
+  const c = camFor(fitPx(), G.level.width / 2, G.level.height / 2);
+  flyCamera(c.z, c.x, c.y, dur == null ? msFor(DIVE_MS) : dur, null, true);
+}
+const viewCentreCells = () => ({ x: (vw / 2 - G.panX) / G.zoom / CP, y: (vh / 2 - G.panY) / G.zoom / CP });
+
+// ---- the area index drives Find, the edge arrow and the dive
+function nearestGroups(n, cx, cy) {
+  const A = G.board.areas, L = G.board.areaLeft, out = [];
+  for (const a of A.byColor[n] || []) {
+    if (L[a] <= 0) continue;
+    const x0 = A.bbox[a * 4], y0 = A.bbox[a * 4 + 1], x1 = A.bbox[a * 4 + 2], y1 = A.bbox[a * 4 + 3];
+    out.push({ a, left: L[a], d: Math.hypot(Math.max(x0 - cx, 0, cx - x1), Math.max(y0 - cy, 0, cy - y1)) });
+  }
+  return out.sort((p, q) => p.d - q.d);
+}
+function areaTargetCell(a, cx, cy) {   // an unpainted cell of area a nearest (cx, cy) in cells
+  const W = G.level.width, A = G.board.areas, b = A.bbox;
+  let best = -1, bd = Infinity;
+  for (let y = b[a * 4 + 1]; y <= b[a * 4 + 3]; y++) for (let x = b[a * 4]; x <= b[a * 4 + 2]; x++) {
+    const i = y * W + x;
+    if (A.areaOf[i] !== a || G.filled[i]) continue;
+    const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+function largestGroup(n) {
+  const L = G.board.areaLeft; let best = -1, bl = 0;
+  for (const a of G.board.areas.byColor[n] || []) if (L[a] > bl) { bl = L[a]; best = a; }
+  return best;
+}
+function diveDefault(dur) {   // dive to the largest unpainted area of the selected colour
+  if (!G.level || G.done) return;
+  const a = largestGroup(G.selected); if (a < 0) return;
+  const A = G.board.areas, W = G.level.width;
+  const i = areaTargetCell(a, (A.bbox[a * 4] + A.bbox[a * 4 + 2]) / 2, (A.bbox[a * 4 + 1] + A.bbox[a * 4 + 3]) / 2);
+  if (i >= 0) flyToCell(i, paintPx(), dur == null ? msFor(DIVE_MS) : dur);
+  G.diveIdleAt = 0; G.open = null; G.frameA = -1;
+}
+function diveAt(sx, sy) {     // the double tap: dive around the tapped point
+  const W = G.level.width, H = G.level.height;
+  const wx = clamp((sx - G.panX) / G.zoom / CP, 0, W - 1), wy = clamp((sy - G.panY) / G.zoom / CP, 0, H - 1);
+  const c = camFor(paintPx(), wx, wy);
+  flyCamera(c.z, c.x, c.y, msFor(DIVE_MS), null, true);
+  G.diveIdleAt = 0; G.open = null;
+  Analytics.track('dbl_tap', { to: 'paint' });
+}
+function useFind() {   // free, unlimited: fly to the nearest group of the colour, then the next nearest on each press
+  if (!G.level || G.done || G.inputLocked) return;
+  const now = performance.now();
+  if (!G.findList || now - (G.findAt || 0) > 6000 || G.findSel !== G.selected) {
+    const c = viewCentreCells();
+    G.findList = nearestGroups(G.selected, c.x, c.y).map((g) => g.a); G.findIdx = -1;
+  }
+  const live = G.findList.filter((a) => G.board.areaLeft[a] > 0);
+  if (!live.length) return;
+  G.findList = live; G.findIdx = (G.findIdx + 1) % live.length; G.findAt = now; G.findSel = G.selected;
+  const c = viewCentreCells(), i = areaTargetCell(live[G.findIdx], c.x, c.y);
+  if (i < 0) return;
+  const W = G.level.width, cur = G.zoom * CP, tpx = Math.max(cur >= paintPx() ? cur : paintPx(), paintPx());
+  const dist = Math.hypot(((i % W) - c.x) * cur, (((i / W) | 0) - c.y) * cur);
+  flyToCell(i, tpx, msFor(Math.min(700, 350 + 0.25 * dist)), () => { G.fx.push({ kind: 'pulse', i, t0: performance.now() }); needRender = true; });
+  G.diveIdleAt = 0; G.open = null;
+  Analytics.track('find_used', { left: G.totalCells - G.filledCount, groups_cycled: G.findIdx });
+}
+
+// ---- haptics: the Capacitor plugin when present (short buzzes do not fire on some Android motors), vibrate otherwise
+const Haptic = {
+  go(ms) {
+    if (!profile.settings.haptics) return;
+    try {
+      const h = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Haptics;
+      if (h && h.impact) { h.impact({ style: ms >= 10 ? 'MEDIUM' : 'LIGHT' }); return; }
+      if (navigator.vibrate) navigator.vibrate(ms);
+    } catch { /* optional */ }
+  },
+  _t: 0,
+  tick(ms, minGap) { const n = performance.now(); if (n - this._t < (minGap || 70)) return; this._t = n; this.go(ms); },
+};
+
+// ---- last cells: with 8 or fewer left every one of them rings itself
+function refreshLast() {
+  G.lastCells = null;
+  const n = G.selected, p = G.level && G.level.palette[n - 1];
+  if (!p) return;
+  const left = p.count - G.perColor[n];
+  if (left <= 0 || left > 8) return;
+  const out = [];
+  for (let i = 0; i < G.cells.length && out.length < 9; i++) if (G.cells[i] === n && !G.filled[i]) out.push(i);
+  G.lastCells = out;
+}
+function drawRings(now) {
+  if (!G.lastCells || !G.lastCells.length) return;
+  const W = G.level.width, px = CP * G.zoom, pulse = REDUCED_MOTION ? 0 : ((now % 2000) / 2000);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (const i of G.lastCells) {
+    const cx = ((i % W) + 0.5) * px + G.panX, cy = (((i / W) | 0) + 0.5) * px + G.panY;
+    if (cx < -30 || cy < -30 || cx > vw + 30 || cy > vh + 30) continue;
+    const r = Math.max(px * 0.62, 9);
+    ctx.lineWidth = 3; ctx.strokeStyle = '#6b8f71';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.stroke();
+    ctx.lineWidth = 2; ctx.strokeStyle = `rgba(107,143,113,${0.5 * (1 - pulse)})`;
+    ctx.beginPath(); ctx.arc(cx, cy, r + 4 + pulse * 10, 0, 7); ctx.stroke();
+  }
+  ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
+  needRender = true;
+}
+
+// ---- the magnifying glass: hold anywhere, or the Glass button for the whole picture (docs 7.3)
+function glassMode() { return profile.settings.glassMode || 'hold'; }
+function openGlass(how, x, y) {
+  if (glassMode() === 'off' && how === 'hold') return;
+  if (G.zoom * CP >= 40 && how === 'hold') return;   // Close needs no lens
+  if (!G.glass) { G.glassT0 = performance.now(); Analytics.track('glass_open', { how, cell_px: Math.round(G.zoom * CP) }); }
+  G.glass = { x, y, how, painted: 0 };
+  needRender = true;
+}
+function closeGlass() { G.glass = null; needRender = true; }
+function glassCell() { return G.glass ? cellAt(G.glass.x, G.glass.y) : -1; }
+function drawGlass(now) {
+  const g = G.glass; if (!g) return;
+  const i = cellAt(g.x, g.y); if (i < 0) return;
+  const W = G.level.width, R = vw < 380 ? 60 : 70, cs = profile.settings.bigNumbers ? 44 : 40;
+  let lx = g.x, ly = g.y - 118;
+  const side = profile.settings.lefty ? -1 : 1;
+  if (ly - R < 6) { ly = clamp(g.y - 20, R + 6, vh - R - 6); lx = g.x + side * (R + 48); if (lx > vw - R - 6 || lx < R + 6) lx = g.x - side * (R + 48); }
+  lx = clamp(lx, R + 6, vw - R - 6); ly = clamp(ly, R + 6, vh - R - 6);
+  const wcx = (g.x - G.panX) / G.zoom / CP, wcy = (g.y - G.panY) / G.zoom / CP;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 4;
+  ctx.beginPath(); ctx.arc(lx, ly, R + 2, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(lx, ly, R, 0, 7); ctx.clip();
+  ctx.fillStyle = '#fbfaf6'; ctx.fillRect(lx - R, ly - R, R * 2, R * 2);
+  const H = G.level.height, rc = Math.ceil(R / cs) + 1;
+  const cx0 = Math.floor(wcx) - rc, cx1 = Math.floor(wcx) + rc, cy0 = Math.floor(wcy) - rc, cy1 = Math.floor(wcy) + rc;
+  for (let y = Math.max(0, cy0); y <= Math.min(H - 1, cy1); y++) for (let x = Math.max(0, cx0); x <= Math.min(W - 1, cx1); x++) {
+    G.board.drawCell(ctx, y * W + x, lx + (x - wcx) * cs, ly + (y - wcy) * cs, cs, true, profile.settings.bigNumbers);
+  }
+  const fx = lx + (Math.floor(wcx) - wcx) * cs, fy = ly + (Math.floor(wcy) - wcy) * cs;
+  ctx.lineWidth = 2.5; ctx.strokeStyle = '#2f2f33'; ctx.strokeRect(fx + 1, fy + 1, cs - 2, cs - 2);
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(lx, ly, R, 0, 7); ctx.lineWidth = 5; ctx.strokeStyle = '#B08A4A'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(lx, ly, R - 6, Math.PI * 1.05, Math.PI * 1.4); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.stroke();
+  ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
+  needRender = true;
+}
+function setGlassTool(on) {
+  if (!G.level || on === !!G.glassTool) return;
+  G.glassTool = on;
+  $('btnGlass').classList.toggle('on', on);
+  if (on) {
+    const c = viewCentreCells();
+    G.glassBack = { x: c.x, y: c.y };
+    const fp = fitPx(), tpx = fp >= 6 ? fp : 8;
+    const cam = camFor(tpx, c.x, c.y);
+    if (fp >= 6) flyToPicture(); else flyCamera(cam.z, cam.x, cam.y, msFor(DIVE_MS), null, true);
+    coach(tr('Slide the glass, tap to paint'), 0);
+    G.diveIdleAt = 0; G.open = null;
+  } else {
+    closeGlass(); coach('');
+    const b = G.glassBack; if (b) { const c = camFor(paintPx(), b.x, b.y); flyCamera(c.z, c.x, c.y, msFor(DIVE_MS), null, true); }
+  }
+}
+
+// ---- one-line coach pill inside the board window (the only text ever drawn over cells)
+let coachTimer = 0;
+function coach(msg, ms, onCancel, kind) {   // msg: a string or an array of lines; Cancel is its own chip on the right
+  const c = $('coach'); clearTimeout(coachTimer);
+  G.coachKind = kind || null;
+  if (!msg) { c.classList.remove('on'); return; }
+  const t = el('span', 'ctext');
+  (Array.isArray(msg) ? msg : [msg]).forEach((ln) => t.appendChild(el('span', 'cline', ln)));
+  c.replaceChildren(t);
+  if (onCancel) { const b = el('button', 'cchip', tr('Cancel')); b.addEventListener('click', onCancel); c.appendChild(b); }
+  c.classList.add('on');
+  if (ms) coachTimer = setTimeout(() => { c.classList.remove('on'); G.coachKind = null; }, ms);
+}
+
+// ---- the mini picture in the header (docs 5.3): painted, where the colour remains, and where you are
+const MINI = { last: 0, blocks: 24, mw: 0, mh: 0 };
+function drawMini(now, force) {
+  const cv = $('miniPic');
+  if (!cv.offsetParent || !G.board) return;
+  if (!force && now - MINI.last < 250) return;
+  MINI.last = now;
+  const c = cv.getContext('2d'), S = cv.width, { width: W, height: H } = G.level, sc = S / Math.max(W, H);
+  const mw = W * sc, mh = H * sc, ox = (S - mw) / 2, oy = (S - mh) / 2;
+  MINI.mw = mw; MINI.mh = mh; MINI.ox = ox; MINI.oy = oy;
+  c.clearRect(0, 0, S, S);
+  c.fillStyle = '#f4f2ec'; c.fillRect(0, 0, S, S);
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'medium';
+  c.drawImage(G.board.far, 0, 0, G.board.far.width, G.board.far.height, ox, oy, mw, mh);
+  // one dot per block where the selected colour remains (every cell when few are left)
+  const n = G.selected, left = G.level.palette[n - 1] ? G.level.palette[n - 1].count - G.perColor[n] : 0;
+  if (n && left > 0) {
+    const B = MINI.blocks, bw = W / B, bh = H / B, hit = new Uint8Array(B * B);
+    for (let i = 0; i < G.cells.length; i++) if (G.cells[i] === n && !G.filled[i]) hit[Math.min(B - 1, ((i / W / bh) | 0)) * B + Math.min(B - 1, (i % W / bw) | 0)] = 1;
+    c.fillStyle = '#2f2f33';
+    const r = left <= 8 ? 3 : 1.3;
+    for (let k = 0; k < hit.length; k++) if (hit[k]) {
+      const x = ox + ((k % B) + 0.5) * mw / B, y = oy + (((k / B) | 0) + 0.5) * mh / B;
+      c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+    }
+  }
+  // the view frame: red with a white keyline, never smaller than 6 px
+  const px = CP * G.zoom;
+  let fx = ox + (-G.panX / px) * sc * CP / CP * 1, fy = oy + (-G.panY / px) * sc;
+  let fw = (vw / px) * sc, fh = (vh / px) * sc;
+  fx = ox + (-G.panX / px) * sc; fy = oy + (-G.panY / px) * sc;
+  if (fw < 6) { fx -= (6 - fw) / 2; fw = 6; } if (fh < 6) { fy -= (6 - fh) / 2; fh = 6; }
+  const x0 = Math.max(ox, fx), y0 = Math.max(oy, fy), x1 = Math.min(ox + mw, fx + fw), y1 = Math.min(oy + mh, fy + fh);
+  if (x1 > x0 && y1 > y0 && (x1 - x0 < mw - 1 || y1 - y0 < mh - 1)) {
+    c.lineWidth = 4; c.strokeStyle = '#fff'; c.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    c.lineWidth = 2; c.strokeStyle = '#d6453b'; c.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  }
+}
+function wireMini() {
+  const cv = $('miniPic'); let drag = null, lastTap = 0;
+  const toCell = (e) => {
+    const r = cv.getBoundingClientRect(), S = cv.width, sc = S / Math.max(G.level.width, G.level.height);
+    const k = S / r.width, mx = (e.clientX - r.left) * k, my = (e.clientY - r.top) * k;
+    return { x: clamp((mx - MINI.ox) / sc, 0, G.level.width - 1), y: clamp((my - MINI.oy) / sc, 0, G.level.height - 1) };
+  };
+  cv.addEventListener('pointerdown', (e) => { if (!G.level) return; cv.setPointerCapture(e.pointerId); drag = { x0: e.clientX, y0: e.clientY, moved: false }; G.diveIdleAt = 0; G.open = null; });
+  cv.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) drag.moved = true;
+    if (drag.moved) { const p = toCell(e), c = camFor(G.zoom * CP, p.x, p.y); G.camAnim = null; G.zoom = c.z; G.panX = c.x; G.panY = c.y; needRender = true; drawMini(performance.now(), true); }
+  });
+  cv.addEventListener('pointerup', (e) => {
+    if (!drag) return; const d = drag; drag = null;
+    if (d.moved) return;
+    const now = performance.now(), p = toCell(e);
+    if (now - lastTap < 320) { const c = camFor(paintPx(), p.x, p.y); flyCamera(c.z, c.x, c.y, msFor(DIVE_MS), null, true); lastTap = 0; }
+    else { flyToPicture(); lastTap = now; }
+  });
+  cv.addEventListener('pointercancel', () => { drag = null; });
+}
+
+// ---- colours that look alike: CIE Lab distance under 7 gets a quiet pattern (docs 9)
+function labOf(hex) {
+  const [r, g, b] = hexRGB(hex).map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  const x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047, y = r * 0.2126 + g * 0.7152 + b * 0.0722, z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+}
+function computePatterns(level) {
+  const P = level.palette, K = P.length, pat = new Array(K + 1).fill(0);
+  if (profile.settings.patterns) { for (let n = 1; n <= K; n++) pat[n] = (n % 4) + 1; return pat; }
+  const lab = P.map((p) => labOf(p.hex)), par = P.map((_, i) => i);
+  const find = (i) => (par[i] === i ? i : (par[i] = find(par[i])));
+  for (let i = 0; i < K; i++) for (let j = i + 1; j < K; j++) {
+    const d = Math.hypot(lab[i][0] - lab[j][0], lab[i][1] - lab[j][1], lab[i][2] - lab[j][2]);
+    if (d < 7) par[find(i)] = find(j);
+  }
+  for (const pr of level.sim || []) if (pr && pr.length === 2 && pr[0] >= 1 && pr[1] >= 1 && pr[0] <= K && pr[1] <= K) par[find(pr[0] - 1)] = find(pr[1] - 1);
+  const groups = new Map();
+  for (let i = 0; i < K; i++) { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i); }
+  for (const g of groups.values()) if (g.length > 1) g.forEach((i, k) => { pat[i + 1] = (k % 4) + 1; });
+  return pat;
 }
 
 // ---------------------------------------------------------------- input
 const pointers = new Map();
-let gesture = null;   // {mode:'pending'|'pan'|'paint'|'pinch'|'erase'|'brush', ...}
+let gesture = null;   // {mode:'pending'|'pan'|'paint'|'pinch'|'erase'|'brush'|'glass', ...}
+let lastTapAt = 0, lastTapPos = null;
 
 function cellAt(sx, sy) {
   const wx = (sx - G.panX) / G.zoom / CP, wy = (sy - G.panY) / G.zoom / CP;
@@ -3753,13 +4163,64 @@ function cellAt(sx, sy) {
   if (x < 0 || y < 0 || x >= W || y >= H) return -1;
   return y * W + x;
 }
+// the unpainted cell of the selected colour at a screen point; reach > 0 forgives a near miss (docs 7.1):
+// nearest lit centre within `reach` px
+function litCellNear(sx, sy, reach) {
+  const px = CP * G.zoom, { width: W, height: H } = G.level, sel = G.selected;
+  const wx = (sx - G.panX) / px, wy = (sy - G.panY) / px, cx = Math.floor(wx), cy = Math.floor(wy);
+  if (cx >= 0 && cy >= 0 && cx < W && cy < H) { const u = cy * W + cx; if (G.cells[u] === sel && !G.filled[u]) return u; }
+  if (!reach) return -1;
+  const r = Math.ceil(reach / px) + 1;
+  let best = -1, bd = reach;
+  for (let y = Math.max(0, cy - r); y <= Math.min(H - 1, cy + r); y++) for (let x = Math.max(0, cx - r); x <= Math.min(W - 1, cx + r); x++) {
+    const i = y * W + x; if (G.cells[i] !== sel || G.filled[i]) continue;
+    const d = Math.hypot((x + 0.5 - wx) * px, (y + 0.5 - wy) * px);
+    if (d <= bd) { bd = d; best = i; }
+  }
+  return best;
+}
+const tapReach = () => Math.min(18, Math.max(0.75 * CP * G.zoom, 12));
+const dragReach = () => Math.max(0.5 * CP * G.zoom, 9);
+const canTouchPaint = () => G.armed === null && CP * G.zoom >= 14;
+
+function armHold(g) {
+  clearTimeout(g.holdT);
+  if (glassMode() === 'off' || G.glassTool) return;
+  g.holdT = setTimeout(() => {
+    if (gesture !== g || pointers.size !== 1 || !(g.mode === 'pending' || g.mode === 'paint')) return;
+    if (G.armed !== null || G.zoom * CP >= 40) return;
+    g.mode = 'glass'; g.fromHold = true;
+    openGlass('hold', g.lx, g.ly);
+  }, 250);
+}
+function paintFromTouch(g) {
+  if (gesture !== g || pointers.size !== 1 || g.mode === 'pinch' || g.lit == null) return;
+  const i = g.lit;
+  if (G.filled[i] || G.cells[i] !== G.selected) return;
+  g.mode = 'paint'; g.painted = true; g.lastCell = i;
+  fillCell(i, { touch: true });
+  if (glassMode() === 'always' && G.zoom * CP < 40) openGlass('always', g.lx, g.ly);
+}
+function paintAlong(g, x, y) {   // drag paints lit cells only, along the path and within reach of it
+  const dx = x - g.lx, dy = y - g.ly, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 3)), reach = dragReach();
+  for (let s = 1; s <= n; s++) {
+    const sx = g.lx + dx * s / n, sy = g.ly + dy * s / n, i = litCellNear(sx, sy, reach);
+    if (i >= 0) fillCell(i, { drag: true });
+  }
+  g.lx = x; g.ly = y;
+}
 
 board.addEventListener('pointerdown', (e) => {
   if (G.inputLocked) return;
+  boardRect = board.getBoundingClientRect();
   board.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const p = bpt(e);
+  pointers.set(e.pointerId, { x: p.x, y: p.y });
   Sound.ac();
+  G.diveIdleAt = 0; G.open = null; G.fling = null; G.camAnim = null;
   if (pointers.size === 2) {
+    if (gesture) { clearTimeout(gesture.holdT); clearTimeout(gesture.paintT); }
+    closeGlass();
     const [p1, p2] = [...pointers.values()];
     gesture = {
       mode: 'pinch',
@@ -3767,24 +4228,35 @@ board.addEventListener('pointerdown', (e) => {
       baseZoom: G.zoom,
       baseMid: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
       basePan: { x: G.panX, y: G.panY },
+      stop: stopIndexAt(G.zoom), zl: Math.log(G.zoom), zv: 0, zt: performance.now(),
     };
   } else if (pointers.size === 1) {
-    gesture = {
-      mode: 'pending', id: e.pointerId,
-      sx: e.clientX, sy: e.clientY, t0: performance.now(),
-      lastCell: cellAt(e.clientX, e.clientY),
+    const g = gesture = {
+      mode: 'pending', id: e.pointerId, sx: p.x, sy: p.y, lx: p.x, ly: p.y, t0: performance.now(),
+      lastCell: cellAt(p.x, p.y), painted: false, lit: null, vx: 0, vy: 0, mt: performance.now(),
     };
-    G.lastPointer = { x: e.clientX, y: e.clientY };
+    G.lastPointer = p;
+    if (G.glassTool && G.armed === null) { g.mode = 'glass'; openGlass('tool', p.x, p.y); return; }
+    armHold(g);
+    if (canTouchPaint()) {
+      const i = litCellNear(p.x, p.y, tapReach());
+      if (i >= 0) {
+        g.lit = i;
+        if (i !== cellAt(p.x, p.y) && Math.random() < 0.1) Analytics.track('near_miss', { cell_px: Math.round(G.zoom * CP) });
+        g.paintT = setTimeout(() => paintFromTouch(g), 40);   // paint on touch; a second finger inside 40 ms makes it a pinch
+      }
+    }
   }
 });
 
 board.addEventListener('pointermove', (e) => {
   if (!pointers.has(e.pointerId) || G.inputLocked) return;
   needRender = true;
-  const p = pointers.get(e.pointerId);
-  p.x = e.clientX; p.y = e.clientY;
-  G.lastPointer = { x: e.clientX, y: e.clientY };
+  const pt = bpt(e), p = pointers.get(e.pointerId);
+  p.x = pt.x; p.y = pt.y;
+  G.lastPointer = pt;
   if (!gesture) return;
+  const now = performance.now();
 
   if (gesture.mode === 'pinch' && pointers.size === 2) {
     const [p1, p2] = [...pointers.values()];
@@ -3793,41 +4265,66 @@ board.addEventListener('pointermove', (e) => {
     const z = clamp(gesture.baseZoom * (dist / gesture.baseDist), G.minZoom, G.maxZoom);
     const wx = (gesture.baseMid.x - gesture.basePan.x) / gesture.baseZoom;
     const wy = (gesture.baseMid.y - gesture.basePan.y) / gesture.baseZoom;
+    const lz = Math.log(z), dt = Math.max(1, now - gesture.zt);
+    gesture.zv = 0.7 * gesture.zv + 0.3 * ((lz - gesture.zl) / dt); gesture.zl = lz; gesture.zt = now;
+    if (z !== G.zoom) G.pinchZoomT = now;   // S3: while the zoom is moving the board draws from held tiles
     G.zoom = z;
     G.panX = mid.x - wx * z;
     G.panY = mid.y - wy * z;
-    clampCamera();
+    clampCamera(true);
+    const s = stopIndexAt(z);
+    if (s !== gesture.stop) {      // a small tick as each zoom stop passes, higher going in, lower going out
+      gesture.stop = s; Haptic.tick(4, 60); Sound.ac();
+    }
+    G.pinchMid = mid; drawMini(now);
     return;
   }
 
-  if (gesture.mode === 'pending') {
-    const moved = Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy);
+  const g = gesture;
+  if (g.mode === 'pending') {
+    const moved = Math.hypot(pt.x - g.sx, pt.y - g.sy);
     if (moved > 6) {
-      const i = gesture.lastCell;
-      if (G.armed === 'eraser') gesture.mode = 'erase';
+      clearTimeout(g.holdT);
+      if (G.armed === 'eraser') g.mode = 'erase';
       else if (G.armed === 'brush' && profile.boosters.brush > 0) {
-        profile.boosters.brush--; G.brushStroke = true; gesture.mode = 'brush';
+        profile.boosters.brush--; G.brushStroke = true; g.mode = 'brush';
         updateToolButtons(); saveSoon();
-      } else if (G.armed === null && i >= 0 && !G.filled[i] && G.cells[i] === G.selected) {
-        gesture.mode = 'paint';
+      } else if (g.lit != null && G.armed === null) {
+        clearTimeout(g.paintT); paintFromTouch(g);
+        if (g.mode !== 'paint') g.mode = 'paint';
       } else {
-        gesture.mode = 'pan';
+        g.mode = 'pan';
       }
-      gesture.px = gesture.sx; gesture.py = gesture.sy;
+      g.px = g.sx; g.py = g.sy;
     } else return;
   }
 
-  if (gesture.mode === 'pan') {
-    G.panX += e.clientX - gesture.px;
-    G.panY += e.clientY - gesture.py;
-    gesture.px = e.clientX; gesture.py = e.clientY;
-    clampCamera();
-  } else if (gesture.mode === 'paint' || gesture.mode === 'erase' || gesture.mode === 'brush') {
-    const cur = cellAt(e.clientX, e.clientY);
-    strokeCells(gesture.lastCell, cur, gesture.mode);
-    gesture.lastCell = cur;
+  if (g.mode === 'pan') {
+    const dt = Math.max(1, now - g.mt);
+    g.vx = 0.7 * g.vx + 0.3 * ((pt.x - g.px) / dt); g.vy = 0.7 * g.vy + 0.3 * ((pt.y - g.py) / dt); g.mt = now;
+    G.panX += pt.x - g.px; G.panY += pt.y - g.py;
+    g.px = pt.x; g.py = pt.y;
+    clampCamera(true);
+  } else if (g.mode === 'paint') {
+    paintAlong(g, pt.x, pt.y);
+    armHold(g);
+    if (G.glass) { G.glass.x = pt.x; G.glass.y = pt.y; }
+    G.edge = edgePush(pt);
+  } else if (g.mode === 'glass') {
+    if (G.glass) { G.glass.x = pt.x; G.glass.y = pt.y; }
+    if (G.armed === null) paintAlong(g, pt.x, pt.y);
+    G.edge = g.fromHold ? edgePush(pt) : null;
+  } else if (g.mode === 'erase' || g.mode === 'brush') {
+    const cur = cellAt(pt.x, pt.y);
+    strokeCells(g.lastCell, cur, g.mode);
+    g.lastCell = cur;
   }
 });
+
+function edgePush(pt) {   // a painting finger within 36 px of the window edge scrolls the board under it
+  const m = 36, dx = pt.x < m ? 1 : pt.x > vw - m ? -1 : 0, dy = pt.y < m ? 1 : pt.y > vh - m ? -1 : 0;
+  return dx || dy ? { dx, dy } : null;
+}
 
 function strokeCells(from, to, mode) {
   const { width: W } = G.level;
@@ -3857,21 +4354,63 @@ function strokeCells(from, to, mode) {
   }
 }
 
+function snapZoom(z) {   // within 12% of a stop rests on it
+  const px = z * CP;
+  for (const s of stopList()) if (Math.abs(Math.log(px / s)) < Math.log(1.12)) return s / CP;
+  return z;
+}
 function endPointer(e) {
   const wasPinch = gesture && gesture.mode === 'pinch';
+  const g0 = gesture;
   pointers.delete(e.pointerId);
   if (wasPinch && pointers.size === 1) {
     const [rem] = [...pointers.values()];
-    gesture = { mode: 'pan', px: rem.x, py: rem.y, lastCell: -1 };
+    // release: within 12% of a stop it rests there and the momentum is dropped (S3); otherwise keep the pinch's
+    // velocity for ~180 ms, then rest on a stop when near one. Either way the board settles inside the rest limit.
+    let tz = G.zoom;
+    const near = snapZoom(G.zoom);
+    if (near !== G.zoom) tz = near;
+    else if (!REDUCED_MOTION) tz = clamp(G.zoom * Math.exp(clamp(g0.zv, -0.004, 0.004) * 90), G.minZoom, G.maxZoom);
+    const sz = snapZoom(tz);
+    if (Math.abs(Math.log(sz / G.zoom)) > 0.002) {
+      const m = G.pinchMid || { x: vw / 2, y: vh / 2 };
+      const wx = (m.x - G.panX) / G.zoom, wy = (m.y - G.panY) / G.zoom;
+      const c = clampPan(sz, m.x - wx * sz, m.y - wy * sz);
+      flyCamera(sz, c.x, c.y, REDUCED_MOTION ? 60 : (sz === tz ? 180 : 160), null, true);
+    } else settleCamera();
+    gesture = { mode: 'pan', px: rem.x, py: rem.y, lastCell: -1, vx: 0, vy: 0, mt: performance.now(), lx: rem.x, ly: rem.y };
     return;
   }
   if (pointers.size > 0) return;
+  const g = gesture; gesture = null;
+  if (g) { clearTimeout(g.holdT); clearTimeout(g.paintT); }
+  G.edge = null;
+  const pt = bpt(e), now = performance.now();
 
-  if (gesture && gesture.mode === 'pending' && !G.inputLocked) {
-    handleTap(gesture.lastCell);
+  if (g && g.mode === 'glass') {
+    if (G.armed === null && g.lit == null) { const i = litCellNear(pt.x, pt.y, 0); if (i >= 0) fillCell(i, { touch: true }); }
+    if (G.glass) Analytics.track('glass_close', { how: G.glass.how, ms_open: Math.round(now - (G.glassT0 || now)) });
+    closeGlass();
+  } else if (g && g.mode === 'paint') {
+    closeGlass();
+  } else if (g && g.mode === 'pending' && !G.inputLocked) {
+    if (g.lit != null && G.armed === null && !G.filled[g.lit] && G.cells[g.lit] === G.selected) {
+      // B4: the touch found a lit cell in reach, so this is a paint even if the finger lifted before the 40 ms timer
+      clearTimeout(g.paintT); fillCell(g.lit, { touch: true }); lastTapAt = 0;
+    } else if (lastTapPos && now - lastTapAt < 300 && Math.hypot(pt.x - lastTapPos.x, pt.y - lastTapPos.y) < 30 && !(g.painted)) {
+      lastTapAt = 0; handleDoubleTap(pt.x, pt.y);
+    } else {
+      lastTapAt = now; lastTapPos = pt;
+      handleTap(g.lastCell, pt);
+    }
+  } else if (g && g.mode === 'pan') {
+    if (!settleCamera() && !REDUCED_MOTION) {
+      const sp = Math.hypot(g.vx || 0, g.vy || 0);
+      if (sp > 0.35 && now - g.mt < 80) G.fling = { vx: g.vx * 1.6, vy: g.vy * 1.6 };
+    }
   }
-  if (gesture && gesture.mode === 'brush') G.brushStroke = false;
-  gesture = null;
+  if (g && g.mode === 'brush') G.brushStroke = false;
+  if (!G.fling) G.diveIdleAt = G.open ? 0 : (G.zoom * CP < 14 && !G.glassTool ? performance.now() + 4000 : 0);
 }
 board.addEventListener('pointerup', endPointer);
 board.addEventListener('pointercancel', endPointer);
@@ -3879,22 +4418,30 @@ board.addEventListener('pointercancel', endPointer);
 board.addEventListener('wheel', (e) => {   // desktop testing convenience
   e.preventDefault();
   needRender = true;
+  boardRect = board.getBoundingClientRect();
+  const p = bpt(e);
   const z = clamp(G.zoom * (e.deltaY < 0 ? 1.12 : 0.89), G.minZoom, G.maxZoom);
-  const wx = (e.clientX - G.panX) / G.zoom, wy = (e.clientY - G.panY) / G.zoom;
+  const wx = (p.x - G.panX) / G.zoom, wy = (p.y - G.panY) / G.zoom;
   G.zoom = z;
-  G.panX = e.clientX - wx * z; G.panY = e.clientY - wy * z;
+  G.panX = p.x - wx * z; G.panY = p.y - wy * z;
   clampCamera();
 }, { passive: false });
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 
-function handleTap(i) {
-  if (G.wayfindHit && G.lastPointer &&
-      Math.hypot(G.lastPointer.x - G.wayfindHit.x, G.lastPointer.y - G.wayfindHit.y) < 34) {
-    const W = G.level.width, ti = G.wayfindHit.i;
-    const z = Math.max(G.zoom, 22 / CP);
-    flyCamera(z, vw / 2 - ((ti % W) + 0.5) * CP * z, vh * 0.42 - (((ti / W) | 0) + 0.5) * CP * z, 450);
+function handleDoubleTap(x, y) {
+  if (G.armed !== null) return;
+  if (G.zoom * CP >= paintPx() * 0.8) { flyToPicture(); Analytics.track('dbl_tap', { to: 'picture' }); }
+  else diveAt(x, y);
+}
+function handleTap(i, pt) {
+  const p = pt || G.lastPointer || { x: 0, y: 0 };
+  if (G.wayfindHit && Math.abs(p.x - G.wayfindHit.x) <= G.wayfindHit.w / 2 + 6 && Math.abs(p.y - G.wayfindHit.y) <= G.wayfindHit.h / 2 + 6) {
+    Analytics.track('arrow_used', { left: G.totalCells - G.filledCount });
+    flyToCell(G.wayfindHit.i, Math.max(G.zoom * CP, paintPx()), msFor(Math.min(700, 350 + 0.25 * Math.hypot(G.wayfindHit.x - vw / 2, G.wayfindHit.y - vh / 2))));
     return;
   }
+  if (G.frameBox && G.armed === null && G.zoom * CP < 14 &&
+      p.x >= G.frameBox.x && p.x <= G.frameBox.x + G.frameBox.w && p.y >= G.frameBox.y && p.y <= G.frameBox.y + G.frameBox.h) { diveDefault(); return; }
   if (i < 0) return;
   if (G.armed === 'bucket') { useBucketAt(i); return; }
   if (G.armed === 'bomb') { useBombAt(i); return; }
@@ -3906,48 +4453,139 @@ function handleTap(i) {
     return;
   }
   if (!G.cells[i] || G.filled[i]) return;
-  if (G.cells[i] === G.selected) fillCell(i);
-  else {
-    G.fx.push({ kind: 'wrong', i, t0: performance.now() });
-    Sound.error();
-    if (profile.settings.haptics && navigator.vibrate) navigator.vibrate([20, 30, 20]);
+  if (G.cells[i] === G.selected) { if (G.zoom * CP >= 8) fillCell(i); }
+  else if (G.zoom * CP >= 14) wrongTap(i);
+}
+
+
+// ================================================================ First session (docs/first_session/DESIGN.md)
+const lessonLevel = () => LEVELS.find((l) => l.id === 'welcome_door');
+const isLesson = (l) => !!(l && l.lesson);
+function shouldWelcome() {
+  return !!lessonLevel() && !profile.welcomeDone && !profile.imagesCompleted && !profile.openedIds.length &&
+    !homeFocusId && !LEVELS.some((l) => levelProgressSummary(l).pct > 0);
+}
+// no ad strip before the first win (web placeholder and native banner alike)
+function setLessonMode(on) {
+  document.documentElement.classList.toggle('lesson', !!on);
+  try {
+    const P = IS_NATIVE && Ads._plugin;
+    if (P) { if (on) P.hideBanner().catch(() => {}); else if (Ads.bannerOn) P.resumeBanner().catch(() => {}); }
+  } catch { /* ads must never break the app */ }
+}
+function showWelcome() {
+  if (!shouldWelcome()) return false;
+  profile.firstOpenSeen = true;
+  setLessonMode(true);
+  showScreen('welcome');
+  const t0 = performance.now();
+  if (!profile.firstOpenAt) { profile.firstOpenAt = Date.now(); Analytics.track('first_open', { w: innerWidth, h: innerHeight }); }
+  Analytics.track('first_screen_shown', { ms_since_launch: Math.round(t0) });
+  $('wlStart').onclick = () => {
+    Analytics.track('first_tap', { ms_since_shown: Math.round(performance.now() - t0) });
+    G.firstTapAt = performance.now();
+    openLevel(lessonLevel(), { noAd: true });
+  };
+  addEventListener('pagehide', () => { if ($('welcome').classList.contains('active')) Analytics.track('first_open_bounce', { ms: Math.round(performance.now() - t0) }); }, { once: true });
+  return true;
+}
+// the win screen for the welcome painting: one main button, three more, tomorrow's painting with a bell
+function setupLessonWin() {
+  const p = $('winPanel');
+  p.classList.add('lesson');
+  p.querySelector('h2').textContent = tr('You painted this');
+  p.querySelector('.about-p').textContent = tr('{name} is in your gallery', { name: G.level.name });
+  const cot = LEVELS.find((l) => l.id === 'starter_cottage') || nextStarter();
+  $('winPaint').querySelector('.wp-name').textContent = cot ? cot.name : '';
+  $('winPaint').querySelector('.wp-sub').textContent = tr('The whole house this time');
+  $('winPaint').querySelector('.wp-go').textContent = tr('Paint');
+  $('winPaint').onclick = () => { if (cot) { Analytics.track('second_start', { id: cot.id, source: 'next', rank: 0, s_since_first_finish: Math.round((Date.now() - (G.finishedAt || Date.now())) / 1000) }); leaveWelcomeWin(() => openLevel(cot, { noAd: true })); } };
+  const more = LEVELS.filter((l) => l.cat === 'starter' && l.id !== 'welcome_door' && (!cot || l.id !== cot.id)).slice(0, 3);
+  const row = p.querySelector('.wm-row'); row.replaceChildren();
+  for (const l of more) {
+    const b = el('button'); b.setAttribute('aria-label', l.name);
+    const im = el('img'); im.src = thumbOf(l); im.alt = ''; b.appendChild(im);
+    b.onclick = () => { Analytics.track('second_start', { id: l.id, source: 'more', rank: more.indexOf(l) + 1, s_since_first_finish: Math.round((Date.now() - (G.finishedAt || Date.now())) / 1000) }); leaveWelcomeWin(() => openLevel(l, { noAd: true })); };
+    row.appendChild(b);
   }
+  const tm = LEVELS.find((l) => l.id === dailyLevelIdFor(Math.floor(Date.now() / 86400000) + 1));
+  $('wtText').textContent = tm ? tr('Tomorrow: {name}', { name: tm.name }) + '. ' + tr('A new painting every day') : tr('A new painting every day');
+  $('wtBell').hidden = !Notify.available();
+  $('wtBell').onclick = () => { Analytics.track('notif_teaser_tap', {}); Analytics.track('notif_prime_shown', { source: 'bell' }); $('remindAsk').classList.add('open'); };
+  Analytics.track('notif_teaser_shown', { id: tm && tm.id });
+  Analytics.track('next_offer_shown', { next: cot && cot.id, more: more.map((l) => l.id) });
+}
+function leaveWelcomeWin(go) {
+  leaveWinState();
+  go();
 }
 
 // ---------------------------------------------------------------- completion
+function leaveWinState() {
+  // Rendering stops outside the game, so no animation or delayed panel work may survive an exit.
+  _ceremonyDone = true;
+  clearTimeout(G.ceremonyWd); G.ceremonyWd = 0;
+  G.ceremonyTimers.forEach((timer) => clearTimeout(timer)); G.ceremonyTimers = [];
+  clearTimeout(Review._winTimer); Review._winTimer = 0;
+  G.shine = null;
+  G.camAnim = null;
+  if (G.replay) {
+    G.replay = null;
+    G.board.setMask(G.filled);
+  }
+  needRender = true;
+  $('game').classList.remove('celebrating');
+  $('winOverlay').classList.remove('open');
+}
 function onLevelComplete() {
   if (G.done) return;
   G.done = true;
   G.inputLocked = true;
   G.armed = null;
+  _ceremonyDone = false;
+  $('game').classList.add('celebrating');   // tools, palette and top bar fade out for the reveal
   FTUE.end();
   Analytics.track('level_complete', { id: G.level.id, cells: G.totalCells });
-  profile.imagesCompleted++;
+  G.finishedAt = Date.now();
+  if (isLesson(G.level)) { profile.welcomeDone = true; profile.ftueDone = true; }
+  else profile.imagesCompleted++;
+  Analytics.track('first_finish', { id: G.level.id, s_since_first_tap: Math.round((performance.now() - (G.firstTapAt || performance.now())) / 1000),
+    s_since_open: Math.round((Date.now() - (G.openedAt || Date.now())) / 1000), cells: G.totalCells, wrong_taps: G.wrongN || 0 });
   keepFinished(G.level.id);
   // Did this painting COMPLETE its shelf? Computed now (while this level's
   // progress record is being written) and shown after the win panel closes,
-  // so the trophy never fights the confetti for attention.
+  // so the trophy never fights the win panel for attention.
   _pendingSetAward = checkSetComplete(G.level);
   profile.coins += COIN_REWARD;
   let msg = tr('+{n} earned', { n: COIN_REWARD });
-  if (profile.imagesCompleted === UNLOCKS.bomb) { profile.boosters.bomb += 2; msg += ' · Bomb unlocked!'; }
-  if (profile.imagesCompleted === UNLOCKS.brush) { profile.boosters.brush += 2; msg += ' · Brush unlocked!'; }
+  if (!isLesson(G.level) && profile.imagesCompleted === UNLOCKS.bomb) { profile.boosters.bomb += 2; msg += ' · Bomb unlocked!'; }
+  if (!isLesson(G.level) && profile.imagesCompleted === UNLOCKS.brush) { profile.boosters.brush += 2; msg += ' · Brush unlocked!'; }
   $('winReward').replaceChildren(coinImg(), document.createTextNode(' ' + msg));
-  updateCoinUI(); saveNow();
+  updateCoinUI(); saveNow(true);
 
   const { width: W, height: H } = G.level;
-  const fitZ = Math.min(vw / (W * CP), (vh * 0.6) / (H * CP)) * 0.9;
-  flyCamera(fitZ, (vw - W * CP * fitZ) / 2, vh * 0.06 + (vh * 0.55 - H * CP * fitZ) / 2, 700, () => {
+  // fit the whole picture (full width minus 24 px) into the space ABOVE where the win panel will sit
+  if (isLesson(G.level)) setupLessonWin();   // S10: the lesson's content decides the panel height, so build it before measuring
+  const ov = $('winOverlay'); ov.style.visibility = 'hidden'; ov.style.display = 'flex';
+  const panelH = $('winPanel').offsetHeight || vh * 0.36;   // measured for real (the overlay is display:none until the panel opens)
+  ov.style.display = ''; ov.style.visibility = '';
+  const availH = Math.max(vh * 0.4, vh - panelH - 12);
+  const fitZ = Math.min((vw - 24) / (W * CP), (availH - 16) / (H * CP));
+  flyCamera(fitZ, (vw - W * CP * fitZ) / 2, 8 + (availH - 16 - H * CP * fitZ) / 2, 700, () => {
     startReplay();
   });
   // end-to-end watchdog: camera fly + replay both ride rAF, which throttled
-  // tabs suspend — whatever stalls, the panel must appear
-  setTimeout(() => {
+  // tabs suspend — whatever stalls, the panel must appear. B5: once only, and only for THIS painting.
+  const lvWatch = G.level;
+  clearTimeout(G.ceremonyWd);
+  G.ceremonyWd = setTimeout(() => {
+    G.ceremonyWd = 0;
+    if (G.level !== lvWatch || !G.done || _ceremonyDone) return;
     if ($('winOverlay').classList.contains('open')) return;
     if (G.camAnim) { G.camAnim.cb = null; G.camAnim = null; }
     if (G.replay) { stepReplay(Infinity); return; }   // finishes → panel
     // replay never started: restore the full reveal and close out
-    G.revealCanvas.getContext('2d').drawImage(G.artCanvas, 0, 0);
+    G.board.setMask(G.filled); needRender = true;
     finishCeremony();
   }, 6000);
 }
@@ -3957,30 +4595,38 @@ function onLevelComplete() {
 function startReplay() {
   const order = [...G.filledList].sort((a, b) =>
     (G.cells[a] - G.cells[b]) || (a - b));
-  G.revealCanvas.getContext('2d').clearRect(0, 0, G.revealCanvas.width, G.revealCanvas.height);
+  G.replayMask = new Uint8Array(G.filled.length);      // the board shows this mask while the timelapse runs
+  G.board.setMask(G.replayMask); needRender = true;
   G.replay = { queue: order, k: 0, perFrame: Math.max(4, Math.ceil(order.length / 170)) };
   needRender = true;
 }
 function stepReplay(count) {
   const r = G.replay;
   if (!r) return;
-  const W = G.level.width;
-  const rc = G.revealCanvas.getContext('2d');
   const end = Math.min(r.queue.length, r.k + count);
   for (; r.k < end; r.k++) {
     const i = r.queue[r.k];
-    const x = (i % W) * CP, y = ((i / W) | 0) * CP;
-    rc.drawImage(G.artCanvas, x, y, CP, CP, x, y, CP, CP);
+    G.replayMask[i] = 1; G.board.markPainted(i);
   }
+  needRender = true;
   if (r.k >= r.queue.length) {
     G.replay = null;
+    G.board.setMask(G.filled); needRender = true;
     finishCeremony();
   }
 }
+let _ceremonyDone = false;
 function finishCeremony() {
-  G.shine = { t0: performance.now(), dur: 1200 };
+  if (_ceremonyDone || !G.done || !$('game').classList.contains('active')) return;
+  _ceremonyDone = true;
+  clearTimeout(G.ceremonyWd); G.ceremonyWd = 0;
+  G.shine = { t0: performance.now(), dur: 1800 };   // one slow, soft sweep of light
   Sound.resolve();
-  spawnConfetti();
+  if (!isLesson(G.level)) {   // B2: the lesson panel rewrote these two lines; a normal win puts its own words back
+    const wp = $('winPanel'); wp.classList.remove('lesson');
+    wp.querySelector('h2').textContent = tr('Beautiful!');
+    wp.querySelector('.about-p').textContent = tr('Now hanging in your gallery');
+  }
   // win panel thumb: the character takes a bow (sprite frames if it has them)
   const cv = $('winThumb');
   if (cv) {
@@ -3991,41 +4637,60 @@ function finishCeremony() {
       const f1 = G.level._animCells[0];
       if (f1 && f1.length === G.level.width * G.level.height) {
         [f1, null, f1, null, f1, null].forEach((frame, k) =>
-          setTimeout(() => {
+          G.ceremonyTimers.push(setTimeout(() => {
             try { drawThumb(cv, G.level, true, frame || undefined); } catch { /* cosmetic */ }
-          }, 700 + k * 420));
+          }, 700 + k * 420)));
       }
     }
   }
-  setTimeout(() => $('winOverlay').classList.add('open'), 600);
+  G.ceremonyTimers.push(setTimeout(() => $('winOverlay').classList.add('open'), 600));
+  if (!isLesson(G.level)) Review.armWin();
 }
-function spawnConfetti() {
-  if (REDUCED_MOTION) return;
-  const colors = G.level.palette.map((p) => p.hex).concat(['#c9a86a', '#c1663f']);
-  for (let k = 0; k < 140; k++) {
-    G.confetti.push({
-      x: vw / 2 + (Math.random() - 0.5) * vw * 0.5,
-      y: -20 - Math.random() * vh * 0.3,
-      vx: (Math.random() - 0.5) * 3,
-      vy: 2 + Math.random() * 3.5,
-      rot: Math.random() * 7, vr: (Math.random() - 0.5) * 0.25,
-      w: 6 + Math.random() * 7, h: 4 + Math.random() * 5,
-      c: colors[(Math.random() * colors.length) | 0],
-    });
+// ---------------------------------------------------------------- render loop
+function stepFling(dt) {
+  const f = G.fling; if (!f) return;
+  G.panX += f.vx * dt; G.panY += f.vy * dt;
+  const k = Math.pow(0.5, dt / 90);      // half-life 90 ms: a brisk flick travels about a window and stops in ~400 ms
+  f.vx *= k; f.vy *= k;
+  const before = G.panX + ',' + G.panY;
+  clampCamera();
+  if (Math.hypot(f.vx, f.vy) < 0.03 || before !== G.panX + ',' + G.panY) {
+    G.fling = null;
+    if (G.zoom * CP < 14 && !G.open && !G.glassTool && !gesture) G.diveIdleAt = performance.now() + 4000;
   }
+  needRender = true;
+}
+function stepEdge(dt) {   // a painting finger near the window edge scrolls the board under it (up to 6 cells a second)
+  if (!G.edge || !gesture || !(gesture.mode === 'paint' || gesture.mode === 'glass')) return;
+  const v = 6 * CP * G.zoom * dt / 1000;
+  G.panX += G.edge.dx * v; G.panY += G.edge.dy * v;
+  clampCamera();
+  if (G.lastPointer && G.armed === null) { gesture.lx = G.lastPointer.x - G.edge.dx * 2; gesture.ly = G.lastPointer.y - G.edge.dy * 2; paintAlong(gesture, G.lastPointer.x, G.lastPointer.y); }
+  needRender = true;
+}
+function stepOpening(now) {
+  if (G.coachKind === 'dive' && G.zoom * CP >= 14) coach('');   // S8: the hint goes as soon as the dive is made
+
+  if (G.open && now - G.open.t0 >= 1700) {
+    G.open = null;
+    if (profile.imagesCompleted < 3 && G.zoom * CP < 14) diveDefault();   // paintings 1 to 3 dive at once
+    else if (G.zoom * CP < 14) G.diveIdleAt = now + 4000;
+  }
+  if (G.diveIdleAt && now >= G.diveIdleAt && !gesture && !G.camAnim && !G.glassTool && !topOpenSheet()) { G.diveIdleAt = 0; diveDefault(); }
 }
 
-// ---------------------------------------------------------------- render loop
 function render(now) {
   requestAnimationFrame(render);
   if (document.hidden) return;   // battery: no drawing in background
   if (!$('game').classList.contains('active') || !G.level) return;
-  stepCamera(now);
+  const dt = Math.min(48, now - (G.lastFrameT || now)); G.lastFrameT = now;
+  stepCamera(now); stepFling(dt); stepEdge(dt); stepOpening(now);
   FTUE.positionHand();
 
   // idle skip: keep the last frame unless something moved or animates
-  const animating = G.camAnim || G.fx.length || G.confetti.length || G.shine ||
-    G.replay || FTUE.active || G.armed === 'bucket' || G.armed === 'bomb' ||
+  const animating = G.camAnim || G.fx.length || G.shine ||
+    G.replay || FTUE.active || G.armed === 'bucket' || G.armed === 'bomb' || G.open || G.fling || G.glass || G.edge ||
+    G.diveIdleAt || (G.lastCells && G.lastCells.length) || G.frameBox ||
     (profile.settings.sparkle && !REDUCED_MOTION && G.filledList.length > 0 &&
      artStyle() === 'shimmer');
   if (!needRender && !animating) return;
@@ -4036,220 +4701,153 @@ function render(now) {
 
   const { width: W, height: H } = G.level;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = bgGrad || '#fff';
-  ctx.fillRect(0, 0, vw, vh);
+  const px = CP * G.zoom;   // on-screen cell size
+  {   // the wash only where the board does not cover (a full-screen gradient costs several ms a frame)
+    ctx.fillStyle = bgGrad || '#fff';
+    const bx0 = Math.max(0, G.panX), by0 = Math.max(0, G.panY);
+    const bx1 = Math.min(vw, G.panX + W * px), by1 = Math.min(vh, G.panY + H * px);
+    if (bx1 <= bx0 || by1 <= by0) ctx.fillRect(0, 0, vw, vh);
+    else {
+      if (by0 > 0) ctx.fillRect(0, 0, vw, by0);
+      if (by1 < vh) ctx.fillRect(0, by1, vw, vh - by1);
+      if (bx0 > 0) ctx.fillRect(0, by0, bx0, by1 - by0);
+      if (bx1 < vw) ctx.fillRect(bx1, by0, vw - bx1, by1 - by0);
+    }
+  }
+  // The board draws itself in screen space: far canvas when zoomed right out, otherwise 32x32-cell
+  // tiles (paper, hairlines, the lit colour and the painting) with numbers blitted from a digit atlas.
+  const vis = G.board.draw(ctx, { px, ox: G.panX, oy: G.panY }, dpr, { x: 0, y: 0, w: vw, h: vh },
+    { bigNumbers: !!profile.settings.bigNumbers, freeze: !!(gesture && gesture.mode === 'pinch' && now - (G.pinchZoomT || 0) < 80) });
+  if (vis.needMore) needRender = true;          // tiles still arriving: keep drawing next frame
+  const x0 = vis.x0, y0 = vis.y0, x1 = vis.x1, y1 = vis.y1;
+  const anySelectedVisible = vis.anySelectedVisible;
+  // opening: the finished picture in full colour for 1.2 s, then it settles into the working state over 500 ms
+  if (G.open) {
+    const k = now - G.open.t0, a = k < 1200 ? 1 : 1 - (k - 1200) / 500;
+    ctx.globalAlpha = clamp(a, 0, 1);
+    ctx.drawImage(G.board.finishedCanvas(), G.panX, G.panY, W * px, H * px);
+    ctx.globalAlpha = 1;
+  }
+  drawDiveFrame(now, px);
   ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
 
-  const px = CP * G.zoom;   // on-screen cell size
-  // Zoom-out preview: below ~14px cells the working grid crossfades into a
-  // soft full-color image (smoothed upscale = gentle "plush pixel" look).
-  // Numbers and grid exist only when zoomed in enough to actually use them.
-  const previewAlpha = clamp((14 - px) / 4, 0, 1);
-
-  // layer 1: ghost grays
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(G.grayCanvas, 0, 0, W * CP, H * CP);
-
-  // layer 1.5: candy-tile preview fading in as you zoom out (full-res
-  // source being minified = crisp edges, soft rounded tiles)
-  if (previewAlpha > 0 && G.previewCanvas) {
-    ctx.globalAlpha = previewAlpha;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(G.previewCanvas, 0, 0, W * CP, H * CP);
-    ctx.globalAlpha = 1;
-    ctx.imageSmoothingEnabled = false;
-  }
-
-  // layer 2: revealed glitter art
-  ctx.drawImage(G.revealCanvas, 0, 0, W * CP, H * CP);
-
-  // layer 3: grid + numbers + selection highlight (viewport-culled)
-  const x0 = clamp(Math.floor(-G.panX / G.zoom / CP), 0, W - 1);
-  const y0 = clamp(Math.floor(-G.panY / G.zoom / CP), 0, H - 1);
-  const x1 = clamp(Math.ceil((vw - G.panX) / G.zoom / CP), 0, W - 1);
-  const y1 = clamp(Math.ceil((vh - G.panY) / G.zoom / CP), 0, H - 1);
-
-  if (px >= 5 && previewAlpha === 0) {
-    ctx.strokeStyle = CELL_LINE;
-    ctx.lineWidth = 1 / G.zoom;
-    ctx.beginPath();
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const i = y * W + x;
-      if (!G.cells[i] || G.filled[i]) continue;
-      ctx.rect(x * CP, y * CP, CP, CP);
-    }
-    ctx.stroke();
-  }
-  // selection highlight fades out as the preview fades in
-  let anySelectedVisible = false;
-  if (previewAlpha < 1) {
-    ctx.globalAlpha = 1 - previewAlpha;
-    ctx.fillStyle = CELL_SELECT;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const i = y * W + x;
-      if (G.cells[i] === G.selected && !G.filled[i]) {
-        ctx.fillRect(x * CP, y * CP, CP, CP);
-        anySelectedVisible = true;
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
-  // numbers: zoom in to see them (the preview owns the far view)
-  if (px >= 14) {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = `600 ${CP * numberScale()}px -apple-system, sans-serif`;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-      const i = y * W + x;
-      const n = G.cells[i];
-      if (!n || G.filled[i]) continue;
-      ctx.fillStyle = n === G.selected ? '#fff' : CELL_INK;
-      ctx.fillText(n, (x + 0.5) * CP, (y + 0.54) * CP);
-    }
-  }
-
-  drawWayfinder(now, anySelectedVisible, previewAlpha, W);
   drawFx(now, W);
   drawTwinkles(now, W, H, x0, y0, x1, y1);
   drawShine(now, W, H);
   if (G.armed === 'bucket' || G.armed === 'bomb') drawToolCursor();
-  drawLoupe(now);
-  drawConfetti();
+  drawRings(now);
+  drawWayfinder(now, anySelectedVisible);
+  drawGlass(now);
+  drawMini(now);
 }
 
-// Magnifier loupe: while painting (or press-holding) in dense zoom levels,
-// a magnified bubble above the finger shows cells + numbers at readable size
-function drawLoupe(now) {
-  if (!gesture || !G.lastPointer) return;
-  const holding = gesture.mode === 'paint' ||
-    (gesture.mode === 'pending' && now - gesture.t0 > 380);
-  const cellPx = CP * G.zoom;
-  if (!holding || cellPx >= 20) return;
-  const px = G.lastPointer.x, py = G.lastPointer.y;
-  const wx = (px - G.panX) / G.zoom, wy = (py - G.panY) / G.zoom;   // art px
-  const LZ = 26 / CP;              // loupe zoom: 26px cells = readable
-  const R = 60;
-  const lx = clamp(px, R + 8, vw - R - 8);
-  const ly = Math.max(R + 12, py - 105);
-
+// the frame that marks the largest area of the colour at the whole-picture view; tap it to dive
+function drawDiveFrame(now, px) {
+  G.frameBox = null;
+  if (px >= 14 || G.open || G.camAnim || G.glassTool || G.done || G.inputLocked) return;
+  const key = G.selected + ':' + G.filledCount;
+  if (G.frameKey !== key) { G.frameKey = key; G.frameA = largestGroup(G.selected); }
+  const a = G.frameA; if (a == null || a < 0 || G.board.areaLeft[a] <= 0) return;
+  const bb = G.board.areas.bbox;
+  let x = G.panX + bb[a * 4] * px, y = G.panY + bb[a * 4 + 1] * px;
+  let w = (bb[a * 4 + 2] - bb[a * 4] + 1) * px, h = (bb[a * 4 + 3] - bb[a * 4 + 1] + 1) * px;
+  const minS = 30; if (w < minS) { x -= (minS - w) / 2; w = minS; } if (h < minS) { y -= (minS - h) / 2; h = minS; }
+  x -= 3; y -= 3; w += 6; h += 6;
+  const pulse = REDUCED_MOTION ? 1 : 0.65 + 0.35 * Math.sin(now / 320);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(lx, ly, R, 0, 7);
-  ctx.clip();
-  ctx.fillStyle = bgGrad || '#fff';
-  ctx.fillRect(lx - R, ly - R, R * 2, R * 2);
-  ctx.setTransform(LZ * dpr, 0, 0, LZ * dpr, (lx - wx * LZ) * dpr, (ly - wy * LZ) * dpr);
-  const W = G.level.width, H = G.level.height;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(G.grayCanvas, 0, 0, W * CP, H * CP);
-  ctx.drawImage(G.revealCanvas, 0, 0, W * CP, H * CP);
-  const cx0 = clamp(Math.floor((wx - R / LZ) / CP), 0, W - 1);
-  const cy0 = clamp(Math.floor((wy - R / LZ) / CP), 0, H - 1);
-  const cx1 = clamp(Math.ceil((wx + R / LZ) / CP), 0, W - 1);
-  const cy1 = clamp(Math.ceil((wy + R / LZ) / CP), 0, H - 1);
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `600 ${CP * numberScale()}px -apple-system, sans-serif`;
-  for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) {
-    const i = y * W + x;
-    const n = G.cells[i];
-    if (!n || G.filled[i]) continue;
-    if (n === G.selected) {
-      ctx.fillStyle = CELL_SELECT;
-      ctx.fillRect(x * CP, y * CP, CP, CP);
-      ctx.fillStyle = '#fff';
-    } else {
-      ctx.fillStyle = CELL_INK;
-    }
-    ctx.fillText(n, (x + 0.5) * CP, (y + 0.54) * CP);
-  }
-  ctx.restore();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.beginPath();
-  ctx.arc(lx, ly, R, 0, 7);
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = 'rgba(107,143,113,.95)';
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(lx, ly, 3, 0, 7);
-  ctx.fillStyle = 'rgba(107,143,113,.9)';
-  ctx.fill();
-  ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
+  ctx.lineWidth = 5; ctx.strokeStyle = `rgba(255,255,255,${pulse})`; ctx.strokeRect(x, y, w, h);
+  ctx.lineWidth = 2.5; ctx.strokeStyle = `rgba(47,47,51,${pulse})`; ctx.strokeRect(x, y, w, h);
+  G.frameBox = { x, y, w, h };
+  if (!G.hintDive && w < vw && G.zoom * CP < 14) { G.hintDive = true; coach(tr('Double tap to dive in'), 4000, null, 'dive'); }
 }
 
-// Wayfinding: when every remaining cell of the selected color is off-screen,
-// an edge arrow points to the nearest one; tapping it flies the camera there.
-function drawWayfinder(now, anySelectedVisible, previewAlpha, W) {
+// Wayfinding: when no cell of the colour is inside the window, a pill on the window's edge points the way
+// (colour chip and "more"); tapping it flies to the nearest group. The window has no overlays, so it is never hidden.
+function drawWayfinder(now, anySelectedVisible) {
   G.wayfindHit = null;
-  if (anySelectedVisible || previewAlpha >= 1 || G.inputLocked || G.replay) { G.wayfind = null; return; }
+  if (anySelectedVisible || G.inputLocked || G.replay || G.open || G.glassTool) { G.wayfind = null; return; }
   const p = G.level.palette[G.selected - 1];
   if (!p || G.perColor[G.selected] >= p.count) { G.wayfind = null; return; }
-  // refresh the target occasionally (camera moves invalidate it cheaply)
-  if (!G.wayfind || now - G.wayfind.t > 350) {
-    const cx = (vw / 2 - G.panX) / G.zoom / CP, cy = (vh / 2 - G.panY) / G.zoom / CP;
-    let best = -1, bd = Infinity;
-    for (let i = 0; i < G.cells.length; i++) {
-      if (G.cells[i] !== G.selected || G.filled[i]) continue;
-      const d = Math.hypot(i % W - cx, ((i / W) | 0) - cy);
-      if (d < bd) { bd = d; best = i; }
-    }
-    if (best < 0) { G.wayfind = null; return; }
-    G.wayfind = { i: best, t: now };
+  if (!G.wayfind || G.wayfind.sel !== G.selected || now - G.wayfind.t > 300) {
+    const c = viewCentreCells(), gs = nearestGroups(G.selected, c.x, c.y);
+    if (!gs.length) { G.wayfind = null; return; }
+    const i = areaTargetCell(gs[0].a, c.x, c.y);
+    if (i < 0) { G.wayfind = null; return; }
+    G.wayfind = { i, t: now, sel: G.selected };
   }
-  const ti = G.wayfind.i;
-  const tx = ((ti % W) + 0.5) * CP * G.zoom + G.panX;
-  const ty = (((ti / W) | 0) + 0.5) * CP * G.zoom + G.panY;
-  const ccx = vw / 2, ccy = vh * 0.45;
-  const dx = tx - ccx, dy = ty - ccy;
-  const len = Math.hypot(dx, dy) || 1;
-  // pin to a safe on-screen ring
-  const m = { l: 46, r: 46, t: 110, b: 200 };
+  const W = G.level.width, ti = G.wayfind.i, px = CP * G.zoom;
+  const tx = ((ti % W) + 0.5) * px + G.panX, ty = (((ti / W) | 0) + 0.5) * px + G.panY;
+  const ccx = vw / 2, ccy = vh / 2, dx = tx - ccx, dy = ty - ccy;
+  const PW = 100, PH = 36, mx = PW / 2 + 8, my = PH / 2 + 8;
   const k = Math.min(
-    dx > 0 ? (vw - m.r - ccx) / dx : dx < 0 ? (m.l - ccx) / dx : 1e9,
-    dy > 0 ? (vh - m.b - ccy) / dy : dy < 0 ? (m.t - ccy) / dy : 1e9);
+    dx > 0 ? (vw - mx - ccx) / dx : dx < 0 ? (mx - ccx) / dx : 1e9,
+    dy > 0 ? (vh - my - ccy) / dy : dy < 0 ? (my - ccy) / dy : 1e9);
   const ax = ccx + dx * k, ay = ccy + dy * k;
-
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const pulse = 1 + Math.sin(now / 260) * 0.07;
-  ctx.beginPath();
-  ctx.arc(ax, ay, 21 * pulse, 0, 7);
-  ctx.fillStyle = 'rgba(107,143,113,.94)';
-  ctx.fill();
+  const pulse = REDUCED_MOTION ? 1 : 1 + Math.sin(now / 260) * 0.04;
   ctx.save();
-  ctx.translate(ax, ay);
-  ctx.rotate(Math.atan2(dy, dx));
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.moveTo(10, 0); ctx.lineTo(-4, -7); ctx.lineTo(-4, 7);
-  ctx.closePath(); ctx.fill();
+  ctx.translate(ax, ay); ctx.scale(pulse, pulse);
+  ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+  ctx.fillStyle = 'rgba(47,47,51,.94)';
+  ctx.beginPath(); ctx.roundRect(-PW / 2, -PH / 2, PW, PH, PH / 2); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = p.hex; ctx.beginPath(); ctx.arc(-PW / 2 + 19, 0, 10, 0, 7); ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = '700 13px Figtree, system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(tr('more'), -PW / 2 + 36, 1);
+  ctx.save(); ctx.translate(PW / 2 - 16, 0); ctx.rotate(Math.atan2(dy, dx));
+  ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-4, -6); ctx.lineTo(-4, 6); ctx.closePath(); ctx.fill(); ctx.restore();
   ctx.restore();
-  G.wayfindHit = { x: ax, y: ay, i: ti };
+  G.wayfindHit = { x: ax, y: ay, i: ti, w: PW, h: PH };
   ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
+  needRender = true;
 }
 
 function drawFx(now, W) {
+  const tint = (i) => G.board.paper[G.cells[i] - 1];
   for (let k = G.fx.length - 1; k >= 0; k--) {
     const f = G.fx[k];
     const t = now - f.t0;
     if (t < 0) continue;
     const x = (f.i % W) * CP, y = ((f.i / W) | 0) * CP;
-    if (f.kind === 'pop') {
-      const k1 = t / 240;
-      if (k1 >= 1) { G.fx.splice(k, 1); continue; }
-      const s = 1 + 0.45 * (1 - ease(k1));
+    if (f.kind === 'pop') {          // the cell inks in: 0.82 to 1 in 140 ms with a 4% overshoot, one soft ring that fades in 260 ms
+      if (t >= 260) { G.fx.splice(k, 1); continue; }
+      const k1 = Math.min(1, t / 140);
+      const s = 0.82 + 0.18 * ease(k1) + 0.04 * Math.sin(Math.PI * k1);
       const off = (CP * (s - 1)) / 2;
-      ctx.drawImage(G.artCanvas, x, y, CP, CP, x - off, y - off, CP * s, CP * s);
-      ctx.globalAlpha = 0.5 * (1 - k1);
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(x - off, y - off, CP * s, CP * s);
-      ctx.globalAlpha = 1;
-    } else if (f.kind === 'wrong') {
-      const k1 = t / 380;
-      if (k1 >= 1) { G.fx.splice(k, 1); continue; }
-      const jx = Math.sin(t / 18) * CP * 0.08 * (1 - k1);
-      ctx.globalAlpha = 0.4 * (1 - k1);
-      ctx.fillStyle = '#ff5a4e';
-      ctx.fillRect(x + jx, y, CP, CP);
-      ctx.globalAlpha = 1;
+      if (t < 140) {
+        ctx.fillStyle = tint(f.i); ctx.fillRect(x, y, CP, CP);
+        G.board.drawCell(ctx, f.i, x - off, y - off, CP * s, false);
+      }
+      if (!REDUCED_MOTION) {
+        const r1 = t / 260;
+        ctx.strokeStyle = `rgba(107,143,113,${0.5 * (1 - r1)})`; ctx.lineWidth = 2 / G.zoom;
+        ctx.beginPath(); ctx.arc(x + CP / 2, y + CP / 2, CP * (0.45 + 0.55 * r1), 0, 7); ctx.stroke();
+      }
+    } else if (f.kind === 'sheen') {  // drag: the newest cells carry a white sheen that fades in 220 ms
+      if (t >= 220) { G.fx.splice(k, 1); continue; }
+      ctx.globalAlpha = 0.5 * (1 - t / 220); ctx.fillStyle = '#fff'; ctx.fillRect(x, y, CP, CP); ctx.globalAlpha = 1;
+    } else if (f.kind === 'nudge') {  // a wrong number: the cell nudges 2 px and settles (160 ms); no red, no sound
+      if (t >= 160) { G.fx.splice(k, 1); continue; }
+      const jx = (REDUCED_MOTION ? 0 : Math.sin((t / 160) * Math.PI * 2)) * 2 / G.zoom;
+      ctx.fillStyle = tint(f.i); ctx.fillRect(x, y, CP, CP);
+      G.board.drawCell(ctx, f.i, x + jx, y, CP, CP * G.zoom >= 15, profile.settings.bigNumbers);
+    } else if (f.kind === 'areaSweep') {   // a connected patch finished: one light sweep across it, 300 ms
+      if (t >= 300) { G.fx.splice(k, 1); continue; }
+      const bb = G.board.areas.bbox, a = f.a, bx = bb[a * 4] * CP, by = bb[a * 4 + 1] * CP;
+      const bw = (bb[a * 4 + 2] - bb[a * 4] + 1) * CP, bh = (bb[a * 4 + 3] - bb[a * 4 + 1] + 1) * CP, kk = t / 300;
+      const gx = bx + (kk * 1.5 - 0.25) * bw;
+      const g = ctx.createLinearGradient(gx - bw * 0.25, by, gx + bw * 0.25, by + bh * 0.3);
+      g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.save(); ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip(); ctx.fillStyle = g; ctx.fillRect(bx, by, bw, bh); ctx.restore();
+    } else if (f.kind === 'colourSweep') {  // a colour finished: a sweep of light across the window, 400 ms
+      if (t >= 400) { G.fx.splice(k, 1); continue; }
+      const kk = t / 400, sx = (kk * 1.4 - 0.2) * vw;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const g = ctx.createLinearGradient(sx - 90, 0, sx + 90, vh * 0.4);
+      g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, vw, vh);
+      ctx.setTransform(G.zoom * dpr, 0, 0, G.zoom * dpr, G.panX * dpr, G.panY * dpr);
     } else if (f.kind === 'pulse') {
       const k1 = t / 600;
       if (k1 >= 1) { G.fx.splice(k, 1); continue; }
@@ -4327,26 +4925,12 @@ function drawToolCursor() {
   ctx.strokeRect(x - pad, y - pad, CP + pad * 2, CP + pad * 2);
 }
 
-function drawConfetti() {
-  if (!G.confetti.length) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // screen space
-  for (let k = G.confetti.length - 1; k >= 0; k--) {
-    const c = G.confetti[k];
-    c.x += c.vx; c.y += c.vy; c.vy += 0.06; c.rot += c.vr;
-    if (c.y > vh + 30) { G.confetti.splice(k, 1); continue; }
-    ctx.save();
-    ctx.translate(c.x, c.y); ctx.rotate(c.rot);
-    ctx.fillStyle = c.c;
-    ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
-    ctx.restore();
-  }
-}
-
 // ---------------------------------------------------------------- gallery
 // Set while navigating in RESPONSE to a back press, so we adjust the UI
 // without touching the history we are already being popped out of.
 let _navFromPop = false;
 function showScreen(name) {
+  if (name !== 'game' && $('game').classList.contains('active')) leaveWinState();
   if (name !== 'gallery' && HG.ready && $('gallery').classList.contains('active')) {
     homeState = { top: HG.scroll.scrollTop, chip: homeChip };   // display:none drops scrollTop; put it back on return
     saveHomeState(); homeReportDepth();
@@ -4384,9 +4968,12 @@ function showScreen(name) {
 // geometry, so 260+ paintings cost ~20 DOM cards. Cards show the 384 px WebP thumbnail of the
 // finished painting (pipeline/make_thumbs.py); the full art loads only when a painting opens.
 const HOME_PAD = 12, HOME_GAP = 8, HOME_OVER = 2;
-const HOME_CHIPS_H = 56, HOME_BREAK_H = 92, HOME_BREAK_FIRST = 2, HOME_BREAK_EVERY = 4, HOME_BREAK_MAX = 4;
+const HOME_CHIPS_H = 56, HOME_BREAK_H = 92, HOME_BREAK_FIRST = 4, HOME_BREAK_EVERY = 4, HOME_BREAK_MAX = 4;
 const HOME_SEASONAL = ['christmas', 'easter', 'mothersday', 'autumn', 'cnyzodiac'];
-const HOME_DEAL_START = { kawaii: 1, zodiac: 2, seasonalOff: 3 };   // round a category joins the "All" deal
+const HOME_DEAL_START = { kawaii: 1, zodiac: 2, seasonalOff: 3, rest: 1 };   // round a category joins the "All" deal
+// "All" leads with the house-themed shelves; these four flat-art shelves live only under their own chips
+const HOME_ALL_LEAD = ['homes', 'interiors', 'farmhouse', 'landscapes', 'coastal'];
+const HOME_ALL_OFF = ['kawaii', 'zodiac', 'cnyzodiac', 'mandalas'];
 let homeChip = 'all';
 let homeOrder = {};            // chip -> [ids]: order frozen for the visit
 let homeState = null;          // { top, chip } saved when a painting opens
@@ -4438,10 +5025,15 @@ function homeAllOrder() {
   else if (profile.imagesCompleted < BRIDGE_UNTIL) LEVELS.filter((l) => isBridge(l) && untouched(l)).forEach(push);
   LEVELS.filter((l) => isNewDrop(l) && untouched(l)).forEach(push);
   const ev = HG.ev;
-  if (ev) homeCatOrder(LEVELS.filter((l) => l.cat === ev.cat && !hgSum(l).done)).forEach(push);
-  const queues = Object.keys(CATS).filter((c) => c !== 'myphotos').map((cat) => {
-    const start = cat === 'starter' ? 99 : HOME_SEASONAL.includes(cat) && !(ev && ev.cat === cat) ? HOME_DEAL_START.seasonalOff : (HOME_DEAL_START[cat] || 0);
-    return { start, q: homeCatOrder(LEVELS.filter((l) => l.cat === cat && !seen.has(l.id) && !hgSum(l).done)) };
+  // the live event's untouched paintings come AFTER the first eight cards (painted onboarding art leads)
+  const evFresh = ev ? homeCatOrder(LEVELS.filter((l) => l.cat === ev.cat && !hgSum(l).done && !seen.has(l.id))) : [];
+  const evSet = new Set(evFresh.map((l) => l.id));
+  const dealCats = Object.keys(CATS).filter((c) => c !== 'myphotos' && !HOME_ALL_OFF.includes(c))
+    .sort((a, b) => (HOME_ALL_LEAD.includes(a) ? HOME_ALL_LEAD.indexOf(a) : 99) - (HOME_ALL_LEAD.includes(b) ? HOME_ALL_LEAD.indexOf(b) : 99));
+  const queues = dealCats.map((cat) => {
+    const start = cat === 'starter' ? 99 : HOME_SEASONAL.includes(cat) && !(ev && ev.cat === cat) ? HOME_DEAL_START.seasonalOff
+      : HOME_ALL_LEAD.includes(cat) ? 0 : HOME_DEAL_START.rest;
+    return { start, q: homeCatOrder(LEVELS.filter((l) => l.cat === cat && !seen.has(l.id) && !evSet.has(l.id) && !hgSum(l).done)) };
   });
   for (let round = 0, left = true; left; round++) {
     left = false;
@@ -4452,12 +5044,20 @@ function homeAllOrder() {
     }
   }
   LEVELS.filter((l) => hgSum(l).done).sort((a, b) => hgSum(b).ts - hgSum(a).ts).forEach(push);
-  LEVELS.forEach(push);
+  LEVELS.filter((l) => !HOME_ALL_OFF.includes(l.cat) || evSet.has(l.id)).forEach(push);
+  if (evFresh.length) {
+    const rest = out.filter((l) => !evSet.has(l.id));
+    rest.splice(Math.min(8, rest.length), 0, ...evFresh);
+    return rest;
+  }
   return out;
 }
+// the front door to the long paintings (Estate and Castle): a chip and a hero slide, present only while any exist
+const bigLevels = () => LEVELS.filter((l) => l.cat !== 'myphotos' && tierNo(l) >= 5).sort((a, b) => levelPixels(a) - levelPixels(b));
 function homeItemsFor(chip) {
   let ids = homeOrder[chip];
   if (!ids) {
+    if (chip === 'big') ids = bigLevels().map((l) => l.id); else
     if (chip === 'myphotos') ids = ['+create'].concat(homeCatOrder(LEVELS.filter((l) => l.cat === 'myphotos')).map((l) => l.id));
     else if (chip === 'all') ids = homeAllOrder().map((l) => l.id);
     else ids = homeCatOrder(LEVELS.filter((l) => l.cat === chip)).map((l) => l.id);
@@ -4483,7 +5083,7 @@ function homeCollections() {
   const out = [], ev = HG.ev;
   const add = (cat, label, sub) => {
     const ls = LEVELS.filter((l) => l.cat === cat && thumbOf(l));
-    if (ls.length >= 3 && !out.some((o) => o.cat === cat)) out.push({ cat, label, sub: sub || tr('{n} paintings', { n: ls.length }), arts: ls.slice(0, 3) });
+    if (ls.length >= 3 && !out.some((o) => o.cat === cat)) out.push({ cat, label, sub: sub || '', arts: ls.slice(0, 3) });
   };
   if (ev) add(ev.cat, ev.label, tr('Ends in {n} days', { n: eventDaysLeft(ev) }));
   ['homes', 'cats', 'interiors', 'farmhouse', 'coastal'].forEach((c) => add(c, CATS[c].label));
@@ -4494,11 +5094,12 @@ function homeBuildBreaks() {
   HG.breakEls = []; HG.breaks = homeCollections();
   HG.breaks.forEach((c, i) => {
     const b = el('button', 'hg-break');
-    b.setAttribute('aria-label', c.label + ', ' + c.sub);
+    b.setAttribute('aria-label', c.sub ? c.label + ', ' + c.sub : c.label);
     const fan = el('span', 'fan');
     for (const l of c.arts) { const im = new Image(); im.alt = ''; im.decoding = 'async'; im.src = thumbOf(l); fan.appendChild(im); }
     const tx = el('span', 'tx');
-    tx.append(el('span', 'ov', 'Collection'), el('b', '', c.label), el('span', 'sb', c.sub));
+    tx.append(el('span', 'ov', 'Collection'), el('b', '', c.label));
+    if (c.sub) tx.appendChild(el('span', 'sb', c.sub));
     const go = el('span', 'go'); go.appendChild(icon('caret-left'));
     b.append(fan, tx, go);
     b.addEventListener('click', () => { Analytics.track('home_collection_tap', { cat: c.cat, pos: i }); setHomeChip(c.cat, 'banner'); });
@@ -4521,8 +5122,9 @@ function homeMakeCard() {
   done.appendChild(icon('check'));
   const del = el('span', 'hg-del'); del.setAttribute('role', 'button'); del.setAttribute('aria-label', 'Delete'); del.appendChild(icon('x'));
   del.addEventListener('click', (e) => { e.stopPropagation(); const it = HG.items[b._.idx]; if (it && it.l) deleteUserLevel(it.l.id); });
-  b.append(im, tag, watch, prog, done, del);
-  b._ = { im, tag, watch, prog, done, del, pct, ring: ring.lastChild, cv: null, idx: -1 };
+  const size = el('span', 'hg-sizew');
+  b.append(im, tag, watch, prog, done, del, size);
+  b._ = { size, im, tag, watch, prog, done, del, pct, ring: ring.lastChild, cv: null, idx: -1 };
   b.addEventListener('click', () => homeOpenCard(b));
   HG.grid.appendChild(b);
   return b;
@@ -4566,6 +5168,23 @@ function homeBind(b, idx) {
   if (st === 'progress') { d.prog.hidden = false; d.pct.textContent = pctN + '%'; d.ring.setAttribute('stroke-dashoffset', (44 * (1 - s.pct)).toFixed(1)); }
   if (st === 'done') d.done.hidden = false;
   if (l.cat === 'myphotos') d.del.hidden = false;
+  d.size.replaceChildren();
+  let stw = 0; if (st === 'locked') stw = 80; else if (st === 'progress') stw = 68;
+  b.style.setProperty('--stw', stw + 'px');
+  if (l.cat !== 'myphotos') {
+    const mins = levelMinutes(l), left = st === 'progress' ? mins * (1 - s.pct) : mins;
+    let tt = st === 'done' ? '' : st === 'progress' ? tr('About {n} minutes left', { n: Math.max(1, Math.round(left)) }) : timeLabel(mins);
+    if (st === 'progress' && left >= 60) tt = timeLabel(left);
+    if (tierNo(l) >= 5 && st !== 'done') tt += ' \u00b7 ' + tr('{n} pixels', { n: levelPixels(l).toLocaleString() });
+    const chip = el('span', 'hg-size'), tn = tierNo(l);
+    for (let k = 1; k <= 6; k++) chip.appendChild(el('i', k <= tn ? 'on' : ''));
+    const ct = st === 'done' ? '' : compactTime(left);
+    const tight = stw > 0 && HG.card < 180;   // narrow card with a state pill: the chip keeps the time only
+    chip.appendChild(el('span', 'hg-nm', tight && ct ? ct : tierName(l) + (ct ? ' \u00b7 ' + ct : '')));
+    d.size.appendChild(chip);
+    b.classList.toggle('hg-tight', tight);
+    b.setAttribute('aria-label', b.getAttribute('aria-label') + ', ' + tierName(l) + (tt ? ', ' + tt : ''));
+  }
   const src = thumbOf(l);
   if (src) {
     // the card sits on the painting's dominant colour until the picture decodes: colour, never grey boxes
@@ -4655,7 +5274,7 @@ function homeReset() {
   if (homeLayout()) homeUpdate();
 }
 function homeShow() {
-  HG.sum.clear(); HG.daily = dailyLevelId(); HG.ev = activeEvent();
+  HG.sum.clear(); HG.daily = todayLevelId(); HG.ev = activeEvent();
   HG.shownChip = homeChip; HG.maxRow = 0; HG.enterAt = Date.now();
   homeReset();
 }
@@ -4674,11 +5293,11 @@ function buildHomeChips() {
     cats.splice(sh, 1);
     if (profile.imagesCompleted < NEW_PLAYER_UNTIL) cats.unshift('starter'); else cats.push('starter');
   }
-  const list = ['all', ...cats, 'myphotos'];
+  const list = ['all', ...(bigLevels().length ? ['big'] : []), ...cats, 'myphotos'];
   for (const c of list) {
     const b = el('button', 'hg-chip');
     b.dataset.cat = c;
-    b.appendChild(document.createTextNode(c === 'all' ? tr('All') : CATS[c].label));
+    b.appendChild(document.createTextNode(c === 'all' ? tr('All') : c === 'big' ? tr('Big paintings') : CATS[c].label));
     if (ev && c === ev.cat) b.appendChild(el('i', 'dot'));
     b.setAttribute('aria-pressed', c === homeChip ? 'true' : 'false');
     b.classList.toggle('on', c === homeChip);
@@ -4691,7 +5310,7 @@ function setHomeChip(id, source) {
   if (!HG.ready) return;
   const anchor = homeAnchor();
   if (id === homeChip && (source === 'chip' || source === 'circle')) {
-    if (id === 'all' && source === 'chip') { delete homeOrder.all; HG.sum.clear(); HG.daily = dailyLevelId(); homeReset(); }
+    if (id === 'all' && source === 'chip') { delete homeOrder.all; HG.sum.clear(); HG.daily = todayLevelId(); homeReset(); }
     if (HG.scroll.scrollTop > anchor || source === 'circle') homeScrollTo(anchor);
     return;
   }
@@ -4716,7 +5335,7 @@ function homeOpenCard(b) {
   const it = HG.items[b._.idx];
   if (!it) return;
   if (it.create) {
-    if (userLevelCount() >= MAX_USER_LEVELS) { toast(tr('Photo shelf is full ({n}) — delete one to make room', { n: MAX_USER_LEVELS })); return; }
+    if (userLevelCount() >= MAX_USER_LEVELS) { toast(tr('Photo shelf is full ({n}). Delete one to make room', { n: MAX_USER_LEVELS })); return; }
     $('photoFile').click();
     return;
   }
@@ -4735,12 +5354,37 @@ function homeRefreshCard(id) {
 }
 
 // The remove-ads button (markup + look: ADFREE BUTTON block in index.html)
+// S2: what Home holds back from a new player (docs/first_session/DESIGN.md 4): the remove-ads pill until an ad has been shown,
+// the coin pill until a first painting is finished (or an ad or the shop was met), the gift strip until day 2 / 3 paintings
+const adSeen = () => ((profile.upsell && profile.upsell.totalAds) || 0) > 0;
+const coinsMeaningful = () => profile.imagesCompleted >= 1 || adSeen() || !!profile.shopOpened;
 function syncAdFreeBtn() {
   const b = $('btnAdFree');
-  if (b) b.hidden = !IAP_ENABLED || !!profile.removeAds;
+  if (b) b.hidden = !IAP_ENABLED || !!profile.removeAds || !(adSeen() || profile.imagesCompleted >= 3);
+  const gc = $('galleryCoins'); if (gc) gc.hidden = !coinsMeaningful();
+  fitTopBar();
+}
+// The search WORD gives way first: when the field is narrower than icon + word + padding, it
+// becomes a 40 dp round icon (docs/ADS_BUTTON_V2.md 3.3). Checked on load, resize and locale.
+function fitTopBar() {
+  const b = $('btnSearch');
+  if (!b) return;
+  b.classList.remove('icon-only');
+  const w = b.clientWidth, sp = b.querySelector('span');
+  if (!w || !sp) return;
+  if (w < 12 + 19 + 8 + sp.scrollWidth + 6) b.classList.add('icon-only');
 }
 function wireAdFreeBtn() {
-  $('btnAdFree').addEventListener('click', () => { Analytics.track('ads_btn_tap', { look: 'a' }); Upsell.open('chip'); });
+  $('btnAdFree').addEventListener('click', () => {
+    Analytics.track('upsell_chip_tap', {
+      look: 'v3_pill', pulsed: false, label: $('btnAdFree').textContent.trim(),
+      search_icon_only: $('btnSearch').classList.contains('icon-only'),
+      visit_ads: Upsell.visit.ads, total_ads: (profile.upsell && profile.upsell.totalAds) || 0,
+    });
+    Upsell.open('chip');
+  });
+  fitTopBar();
+  addEventListener('resize', fitTopBar);
 }
 
 function buildGallery() {
@@ -4842,6 +5486,7 @@ function buildGiftStrip() {
   }
   strip.replaceChildren();
   const today = Math.floor(Date.now() / 86400000);
+  strip.hidden = profile.imagesCompleted < 3 && Math.floor((profile.installedAt || Date.now()) / 86400000) === today;   // held back until day 2 or 3 finished paintings
   const claimed = profile.lastGiftDay === today;
   const st = giftStreakState(today);
   const alive = st.alive;
@@ -4969,11 +5614,11 @@ function buildHero() {
 
   // 0. limited event: always first while live
   const ev0 = activeEvent();
-  if (ev0) {
+  if (ev0 && profile.imagesCompleted >= 2) {   // S2: no event slide before 2 finished paintings
     const evLvls = LEVELS.filter((l) => l.cat === ev0.cat);
     slides.push({
       kind: 'event', cls: 'hero-pack', label: 'LIMITED EVENT', ico: 'clock', name: ev0.label,
-      sub: tr('A limited collection — ends in {n} days', { n: eventDaysLeft(ev0) }),
+      sub: tr('A limited collection, ends in {n} days', { n: eventDaysLeft(ev0) }),
       go: 'Play now', arts: evLvls.slice(0, 3).length >= 2 ? evLvls.slice(0, 3) : [evLvls[0]],
       onTap: () => setHomeChip(ev0.cat, 'hero'),
     });
@@ -4987,14 +5632,25 @@ function buildHero() {
   if (resume) {
     slides.push(resumeSlide = {
       kind: 'continue', cls: 'hero-continue', label: 'CONTINUE PAINTING', name: resume.l.name,
-      sub: tr('{n}% painted', { n: Math.max(1, Math.round(resume.s.pct * 100)) }),
+      sub: tr('{n}% painted', { n: Math.max(1, Math.round(resume.s.pct * 100)) }) + ' · ' + (levelMinutes(resume.l) * (1 - resume.s.pct) >= 60 ? timeLabel(levelMinutes(resume.l) * (1 - resume.s.pct)) : tr('About {n} minutes left', { n: Math.max(1, Math.round(levelMinutes(resume.l) * (1 - resume.s.pct))) }))
+        + (((progFor(resume.l) || {}).sel) ? ' · ' + tr('you were on the {n}s', { n: progFor(resume.l).sel }) : ''),
       go: 'Resume', arts: [resume.l],
-      onTap: () => openLevel(resume.l),
+      onTap: () => { Analytics.track('resume', { pct: Math.round(resume.s.pct * 100), days_since: Math.floor((Date.now() - resume.s.ts) / 864e5), source: 'continue' }); openLevel(resume.l); },
+    });
+  }
+
+  // 1b. Big paintings: the front door to the long ones, after two finished paintings
+  const bigs = bigLevels();
+  if (bigs.length && profile.imagesCompleted >= 2) {
+    slides.push({
+      kind: 'big', cls: 'hero-pack', label: tr('BIG PAINTINGS'), name: tr('Big paintings'),
+      sub: tr('Long, detailed paintings'), go: 'Browse', arts: bigs.slice(0, 3),
+      onTap: () => setHomeChip('big', 'hero'),
     });
   }
 
   // 2. Today's picture
-  const daily = LEVELS.find((l) => l.id === dailyLevelId());
+  const daily = LEVELS.find((l) => l.id === todayLevelId());
   if (daily) {
     const ds = levelProgressSummary(daily);
     slides.push({
@@ -5011,7 +5667,7 @@ function buildHero() {
   if (almost && (!resume || almost.l.id !== resume.l.id) && almost.s.pct >= 0.3) {
     slides.push({
       kind: 'almost', cls: 'hero-continue', label: 'SO CLOSE!', name: almost.l.name,
-      sub: tr('{n}% — nearly finished', { n: Math.round(almost.s.pct * 100) }),
+      sub: tr('{n}% done, nearly finished', { n: Math.round(almost.s.pct * 100) }),
       go: 'Finish it', arts: [almost.l],
       onTap: () => openLevel(almost.l),
     });
@@ -5058,7 +5714,7 @@ function buildHero() {
     const cat = others[Math.floor(Date.now() / 86400000) % others.length];
     const catLvls = LEVELS.filter((l) => l.cat === cat);
     slides.push({
-      kind: 'spotlight', cls: 'hero-daily', label: tr('{cat} SHELF', { cat: CATS[cat].label.toUpperCase() }),
+      kind: 'spotlight', cls: 'hero-daily', label: tr('COLLECTION'),
       name: CATS[cat].label,
       sub: 'Something quiet to paint',
       go: 'Browse', arts: catLvls.slice(0, 3), onTap: () => setHomeChip(cat, 'hero'),
@@ -5080,6 +5736,9 @@ function buildHero() {
     });
   }
 
+  // S5: a painting in progress leads Home; the event follows it
+  if (resumeSlide) { const k = slides.indexOf(resumeSlide); if (k > 0) { slides.splice(k, 1); slides.unshift(resumeSlide); } }
+
   // New player: steer the very first tap into a tiny starter painting. It
   // leads the carousel (after Continue, if they already have a painting open).
   const st = nextStarter();
@@ -5089,9 +5748,11 @@ function buildHero() {
       kind: first ? 'first' : 'starter', cls: 'hero-pack',
       label: first ? tr('YOUR FIRST PAINTING') : tr('QUICK PAINTING'),
       name: st.name,
-      sub: 'Small and quick \u2014 finished in minutes', go: 'Start',
+      sub: first ? timeLabel(levelMinutes(st)) : 'Small and quick, finished in minutes', go: 'Start',
       arts: [st], onTap: () => openLevel(st),
     });
+    // the same painting is not both "Your first painting" and "Today's picture"
+    for (let i = slides.length - 1; i >= 0; i--) if (slides[i].kind === 'today' && slides[i].arts[0] && slides[i].arts[0].id === st.id && slides.some((x) => x.kind === 'first' || x.kind === 'starter')) slides.splice(i, 1);
   }
 
   // a tapped reminder lands here with its painting first
@@ -5156,8 +5817,13 @@ function buildHero() {
   };
   setIdx(0);
   if (slides.length > 1 && !REDUCED_MOTION) {
+    // a brand-new player stays on "Your first painting" until painting 1 starts (swiping still works)
+    const pinFirst = slides[0] && slides[0].kind === 'first';
     heroTimer = setInterval(() => {
       if (document.hidden || !$('gallery').classList.contains('active')) return;
+      if (profile.imagesCompleted < 2) return;
+      if (slides[heroIdx] && slides[heroIdx].kind === 'continue') return;   // S5: Continue stays put
+      if (pinFirst && heroIdx === 0 && profile.imagesCompleted === 0 && !LEVELS.some((l) => levelProgressSummary(l).pct > 0)) return;
       setIdx(heroIdx + 1);
     }, 4600);
   }
@@ -5168,7 +5834,7 @@ function drawThumb(cv, level, colored, cellsOverride) {
   if (!cellsOverride) {
     // cache full renders (per-cell loops are the gallery's hot path);
     // key includes fill count so progress patches invalidate naturally
-    const saved = loadJSON('sp_prog_' + level.id, null);
+    const saved = progFor(level);
     const key = `${level.id}|${colored ? 'c' : 'p'}|${saved ? saved.fc || 0 : 0}`;
     let src = thumbCache.get(key);
     if (!src) {
@@ -5193,11 +5859,8 @@ function drawThumbRaw(cv, level, colored, cellsOverride) {
   const cells = cellsOverride || decodeCells(level.cells);
   let filled = null;
   if (!colored) {
-    const saved = loadJSON('sp_prog_' + level.id, null);
-    if (saved && saved.f) {
-      const f = decodeCells(saved.f);
-      if (f.length === cells.length) filled = f;
-    }
+    const f = Engine.Prog.filledArray(progFor(level), cells);
+    if (f && f.length === cells.length) filled = f;
   }
   // raw pixel buffer: one putImageData instead of a fillRect per cell
   if (!cells.length) return;   // corrupt data → keep the canvas blank
@@ -5241,19 +5904,27 @@ function queryForms(s) {
   return [...v];
 }
 
+// Relevance: 0 a word of the title starts with the query, 1 the shelf name matches,
+// 2 a whole keyword matches, 3 any other substring (title, keywords). "cat" gives cats first.
 function matchLevels(q) {
   const s = q.trim().toLowerCase();
   if (!s) return [];
   const forms = queryForms(s);
   const hit = (hay) => forms.some((f) => hay.includes(f));
-  return LEVELS.filter((l) => {
+  const out = [];
+  LEVELS.forEach((l, idx) => {
     const cat = (CATS[l.cat] && CATS[l.cat].label) || '';
-    // l.kw holds subject terms from the generation prompt, so "butterfly"
-    // finds Lavender Dance even though neither its title nor its shelf
-    // says so. Titles alone describe what a painting is CALLED, not what
-    // it is OF.
-    return hit(l.name.toLowerCase()) || hit((l.nameEn || '').toLowerCase()) || hit(cat.toLowerCase()) || hit((CATS[l.cat] && CATS[l.cat].labelEn || '').toLowerCase()) || hit(l.kw || '');
+    const catEn = (CATS[l.cat] && CATS[l.cat].labelEn) || '';
+    const names = [l.name, l.nameEn || ''].map((x) => x.toLowerCase());
+    const kw = (l.kw || '').toLowerCase();
+    let rank = -1;
+    if (names.some((n) => n.split(/[^\p{L}\p{N}]+/u).some((w) => forms.some((f) => w.startsWith(f))))) rank = 0;
+    else if (hit(cat.toLowerCase()) || hit(catEn.toLowerCase())) rank = 1;
+    else if (kw.split(/[^\p{L}\p{N}]+/u).some((w) => forms.includes(w))) rank = 2;
+    else if (names.some(hit) || hit(kw)) rank = 3;
+    if (rank >= 0) out.push({ l, rank, idx });
   });
+  return out.sort((a, b) => a.rank - b.rank || a.idx - b.idx).map((x) => x.l);
 }
 
 function runSearch(q) {
@@ -5289,22 +5960,33 @@ function runSearch(q) {
     empty.appendChild(el('p', 'about-p', 'Try a colour, a place, or a season.'));
     body.appendChild(empty);
   } else {
-    body.appendChild(el('div', 'hint',
-      `${hits.length} ${hits.length === 1 ? 'painting' : 'paintings'}`));
-    const grid = el('div', 'sresults');
+    const grid = el('div', 'sr-grid');
     for (const level of hits) {
-      const s = levelProgressSummary(level);
-      const card = el('button', 'scard' + (s.done ? ' done-card' : ''));
-      card.appendChild(tierPill(level));
-      if (isNewDrop(level)) card.appendChild(el('span', 'newtag', 'New'));
-      if (isLocked(level)) card.appendChild(watchPill());
-      const cv = makeCanvas(level.width, level.height);
-      if (s.done) drawPromoThumb(cv, level); else drawThumb(cv, level, false);
-      const wrap = el('div', 'thumbwrap');
-      wrap.style.background = (CATS[level.cat] || {}).bg || 'transparent';
-      wrap.appendChild(cv);
-      card.appendChild(wrap);
-      card.appendChild(levelName(level, s.done));
+      const st = homeStateOf(level), sm = hgSum(level);
+      const card = el('button', 'sr-card');
+      card.setAttribute('aria-label', level.name);
+      const face = el('span', 'sr-face');
+      const src = thumbOf(level);
+      if (src) {
+        face.style.backgroundColor = domColorOf(level);
+        const im = new Image(); im.alt = ''; im.decoding = 'async'; im.src = src;
+        if (level.art && src !== level.art) im.onerror = () => { im.onerror = null; im.src = level.art; };
+        face.appendChild(im);
+      } else {
+        const cv = makeCanvas(level.width, level.height);
+        drawThumb(cv, level, true);
+        face.appendChild(cv);
+      }
+      if (st === 'locked') { const w = el('span', 'hg-watch'); w.append(el('i'), document.createTextNode('Watch')); face.appendChild(w); }
+      if (st === 'progress') {
+        const pr = el('span', 'hg-prog'), pc = Math.max(1, Math.round(sm.pct * 100));
+        const ring = svgEl('svg', { viewBox: '0 0 20 20' });
+        ring.append(svgEl('circle', { class: 'tr', cx: 10, cy: 10, r: 7 }),
+          svgEl('circle', { class: 'fi', cx: 10, cy: 10, r: 7, 'stroke-dasharray': 44, 'stroke-dashoffset': (44 * (1 - sm.pct)).toFixed(1) }));
+        pr.append(ring, el('span', '', pc + '%')); face.appendChild(pr);
+      }
+      if (st === 'done') { const d = el('span', 'hg-done'); d.appendChild(icon('check')); face.appendChild(d); }
+      card.append(face, el('span', 'sr-nm', level.name));
       card.addEventListener('click', () => openLevel(level));
       grid.appendChild(card);
     }
@@ -5409,7 +6091,7 @@ function openArtView(level, ts) {
   cv.width = level.width; cv.height = level.height;   // sized before fallback
   drawPromoThumb(cv, level, 1024);
   $('artViewName').textContent = level.name;
-  $('artViewDate').textContent = ts ? 'Finished ' + prettyDate(ts) : '';
+  $('artViewDate').textContent = ts ? tr('Finished {date}', { date: prettyDate(ts) }) : '';
   $('artView').classList.add('open');
   Analytics.track('wall_view', { id: level.id });
 }
@@ -5476,7 +6158,7 @@ const PhotoImport = {
       Analytics.track('photo_pick', {});
     } catch (e) {
       bufferError({ m: 'photo load: ' + e.message });
-      toast("Couldn't read that photo \u2014 try another?");
+      toast("Couldn't read that photo. Try another?");
     }
   },
 
@@ -5493,7 +6175,7 @@ const PhotoImport = {
     drawThumbRaw(pv, lv, true);
     pv.style.aspectRatio = `${lv.width} / ${lv.height}`;
     $('photoStats').textContent =
-      `${lv.width}\u00D7${lv.height} \u2014 ${lv.palette.length} colors, ` +
+      `${lv.width}\u00D7${lv.height}, ${lv.palette.length} colors, ` +
       tr('{n} cells', { n: lv.palette.reduce((a, b) => a + b.count, 0).toLocaleString() });
   },
 
@@ -5690,7 +6372,7 @@ const PhotoImport = {
       localStorage.setItem('sp_user_levels', JSON.stringify(ul));
     } catch (e) {
       bufferError({ m: 'photo save: ' + e.message });
-      toast('Not enough space to save \u2014 delete an old photo picture?');
+      toast('Not enough space to save. Delete an old photo picture?');
       return;
     }
     LEVELS.push(lv);
@@ -5797,7 +6479,7 @@ function setRewardIcon(kind) {
 function updateShopUI() {
   document.querySelectorAll('[data-own]').forEach((el) => {
     const n = profile.boosters[el.dataset.own] || 0;
-    el.textContent = n ? `${n} in your kit` : 'none yet';
+    el.textContent = n ? tr('{n} in your kit', { n }) : tr('none yet');
     el.classList.toggle('zero', n === 0);
   });
 }
@@ -5811,7 +6493,7 @@ function grantReward(kind, amount = 1) {
     total = `${profile.coins} coins total`;
   } else {
     profile.boosters[kind] = (profile.boosters[kind] || 0) + amount;
-    total = `${profile.boosters[kind]} in your kit`;
+    total = tr('{n} in your kit', { n: profile.boosters[kind] });
   }
   updateCoinUI(); updateToolButtons(); updateShopUI();
   saveNow();          // persist immediately — not saveSoon(); a reward must
@@ -5832,7 +6514,7 @@ if ($('rewardOk')) {
 function openStore() { updateShopUI(); $('storeSheet').classList.add('open'); }
 
 function leavePainting() {
-  saveNow();                       // before the ad, never after
+  saveNow(true);                   // before the ad, never after
   const id = G.level && G.level.id;
   // where people give up: progress and time on the painting at exit
   Analytics.track('level_exit', {
@@ -5850,7 +6532,7 @@ $('btnSettings').addEventListener('click', () => {
   syncSettingToggles();
   $('settingsSheet').classList.add('open');
 });
-$('coinPill').addEventListener('click', openStore);
+$('coinPill').addEventListener('click', () => { profile.shopOpened = true; openStore(); });
 $('btnBucket').addEventListener('click', () => armTool('bucket'));
 $('btnHint').addEventListener('click', () => armTool('hint'));
 $('btnBomb').addEventListener('click', () => armTool('bomb'));
@@ -5954,8 +6636,12 @@ function closeSheet(w) { w.classList.remove('open'); }
         showScreen('gallery');
         _navFromPop = false;
       };
+      if (active.id === 'game' && $('winOverlay').classList.contains('open')) {
+        $('btnHome').click();
+        return;
+      }
       if (active.id === 'game') {
-        saveNow();                              // never lose a painting to a back press
+        saveNow(true);                          // never lose a painting to a back press
         const gid = G.level && G.level.id;
         const glvl = G.level;
         const arrive = () => { home(); Upsell.onGalleryArrive({ finished: false, level: glvl }); };
@@ -5994,6 +6680,12 @@ function syncSettingToggles() {
   $('setHaptics').classList.toggle('on', profile.settings.haptics);
   $('setSparkle').classList.toggle('on', profile.settings.sparkle);
   $('setBigNums').classList.toggle('on', profile.settings.bigNumbers);
+  $('setDark').classList.toggle('on', !!profile.settings.dark);
+  $('setLefty').classList.toggle('on', !!profile.settings.lefty);
+  $('setPatterns').classList.toggle('on', !!profile.settings.patterns);
+  $('setKeepDone').classList.toggle('on', !!profile.settings.keepDone);
+  $('setGlassMode').textContent = glassModeLabel();
+  if (G.level) applyGameClasses();
   document.querySelectorAll('.chip[data-fs]').forEach((c) =>
     c.classList.toggle('on', c.dataset.fs === profile.settings.fillSound));
   document.querySelectorAll('.chip[data-rs]').forEach((c) =>
@@ -6030,7 +6722,7 @@ document.querySelectorAll('.chip[data-rt]').forEach((c) =>
 // Returns TRUE when it scheduled its sheet (the moment is taken: no other ask).
 function maybeAskReminders() {
   if (profile.askedReminders || profile.settings.reminders) return false;
-  if (profile.imagesCompleted < 1 || !Notify.available()) return false;
+  if ((profile.imagesCompleted < 1 && !profile.welcomeDone) || !Notify.available()) return false;
   setTimeout(() => {
     if (document.querySelector('.sheet-wrap.open, #winOverlay.open')) return;
     if (profile.askedReminders) return;
@@ -6068,10 +6760,13 @@ document.querySelectorAll('.chip[data-fs]').forEach((c) =>
     Sound.tick(G.selected || 1);
   }));
 for (const [id, key] of [['setSound', 'sound'], ['setHaptics', 'haptics'],
-                         ['setSparkle', 'sparkle'], ['setBigNums', 'bigNumbers']]) {
+                         ['setSparkle', 'sparkle'], ['setBigNums', 'bigNumbers'], ['setDark', 'dark'],
+                         ['setLefty', 'lefty'], ['setPatterns', 'patterns'], ['setKeepDone', 'keepDone']]) {
   $(id).addEventListener('click', () => {
     profile.settings[key] = !profile.settings[key];
     if (key === 'sound' && !profile.settings.sound) Sound.bedStop();
+    if (key === 'dark') applyTheme();
+    if ((key === 'patterns' || key === 'keepDone') && G.level) { G.pat = null; buildPalette(); }
     syncSettingToggles(); saveSoon();
     needRender = true;   // bigNumbers changes the canvas number font
   });
@@ -6098,17 +6793,16 @@ for (const [id, key] of [['setSound', 'sound'], ['setHaptics', 'haptics'],
 })();
 $('setReset').addEventListener('click', () => {
   if (!G.level || !confirm(tr('Reset this picture? All progress on it will be lost.'))) return;
-  localStorage.removeItem('sp_prog_' + G.level.id);
+  Engine.Prog.remove(G.level.id);
   $('settingsSheet').classList.remove('open');
   openLevel(G.level, { noAd: true });
 });
 
 $('btnHome').addEventListener('click', () => {
-  $('winOverlay').classList.remove('open');
-  G.confetti.length = 0;
+  leaveWinState();
   let celebrating = !!_pendingSetAward;
   if (_pendingSetAward) { showSetAward(_pendingSetAward); _pendingSetAward = null; }
-  else if (Review.maybeAsk()) celebrating = true;
+  else if (Review.maybeAsk('home_tap') || Review.recent()) celebrating = true;
   // No ad on top of a trophy or a rating prompt — those are the two moments
   // that earn reviews, and an interstitial over them trades a rating for a
   // fraction of a cent.
@@ -6126,14 +6820,14 @@ $('btnHome').addEventListener('click', () => {
   else arrive();
 });
 $('btnNext').addEventListener('click', () => {
-  $('winOverlay').classList.remove('open');
-  G.confetti.length = 0;
+  leaveWinState();
   let reviewShown = false;
   let celebrating = !!_pendingSetAward;
   if (_pendingSetAward) { showSetAward(_pendingSetAward); _pendingSetAward = null; }
-  else if (Review.maybeAsk()) { celebrating = true; reviewShown = true; }
+  else if (Review.maybeAsk('next_tap')) { celebrating = true; reviewShown = true; }
+  else if (Review.recent()) celebrating = true;
   // new players go on to the next tiny starter, not the first big painting
-  const next = nextStarter() || LEVELS.find((l) => !levelProgressSummary(l).done);
+  const next = nextStarter() || rampNext() || LEVELS.find((l) => !levelProgressSummary(l).done);
   if (next) {
     // End of a level IS the natural break Google names, so this placement
     // is the safe one. It still goes through the same caps — and, as on the
@@ -6142,18 +6836,19 @@ $('btnNext').addEventListener('click', () => {
     else if (reviewShown) Review.afterCard(() => openLevel(next, { noAd: true }));   // not under Google's card
     else { openLevel(next, { noAd: celebrating }); if (!celebrating) maybeAskReminders(); }
   }
-  else { toast('Every painting finished — beautifully done. New collections soon.'); showScreen('gallery'); }
+  else { toast('Every painting finished, beautifully done. New collections soon.'); showScreen('gallery'); }
 });
 $('btnShare').addEventListener('click', async () => {
-  const { width: W, height: H } = G.level;
-  const out = makeCanvas(W * CP, H * CP + 80);
+  const artCv = G.board.makeArtCanvas(2400);
+  const K = artCv.width / (G.level.width * CP);               // share image scale, 1 up to a 2,400 px picture
+  const out = makeCanvas(artCv.width, artCv.height + Math.round(80 * K));
   const o = out.getContext('2d');
   o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
-  o.drawImage(G.artCanvas, 0, 0);
+  o.drawImage(artCv, 0, 0);
   o.fillStyle = '#6b8f71';
-  o.font = `700 ${CP * 1.6}px Georgia, serif`;
+  o.font = `700 ${CP * 1.6 * K}px Georgia, serif`;
   o.textAlign = 'center';
-  o.fillText('Cozy Homes', out.width / 2, out.height - CP);
+  o.fillText('Cozy Homes', out.width / 2, out.height - CP * K);
   out.toBlob(async (blob) => {
     const file = new File([blob], 'serene-canvas.png', { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -6170,7 +6865,7 @@ $('btnShare').addEventListener('click', async () => {
 // ---------------------------------------------------------------- boot
 if (typeof LEVELS === 'undefined' || !LEVELS.length) {
   document.body.replaceChildren(
-    el('div', '', 'Could not load the picture catalog — please reload.'));
+    el('div', '', 'Could not load the picture catalog. Please reload.'));
   throw new Error('levels.js missing or empty');
 }
 applyTheme();
@@ -6200,7 +6895,7 @@ function showSetAward(cat) {
   setRewardIcon('trophy');
   $('rewardTitle').textContent = tr('{name} Collection', { name: meta.label });
   $('rewardSub').textContent = 'Every painting on this shelf, finished';
-  $('rewardTotal').replaceChildren(catDot(cat, 22), document.createTextNode(tr('Set complete — badge earned')));
+  $('rewardTotal').replaceChildren(catDot(cat, 22), document.createTextNode(tr('Set complete: badge earned')));
   $('rewardSheet').classList.add('open');
 }
 
@@ -6229,48 +6924,70 @@ const Review = {
   },
   // Returns TRUE when a rating prompt was actually raised, so callers can
   // avoid stacking anything on top of it (an ad, the reminder ask).
-  maybeAsk() {
+  due() {
     if (!this._plugin) return false;
+    const due = this.LADDER[profile.reviewAsks || 0];
+    if (due === undefined || profile.imagesCompleted < due) return false;
+    return Date.now() - (profile.reviewLastAt || 0) >= this.MIN_GAP_DAYS * 864e5;
+  },
+  recent() { return Date.now() - this._askedAt < 60000; },
+  // Win-panel ask: the panel has been up for DWELL_MS, nothing is moving (the
+  // light sweep is over) and the player has not touched anything for QUIET_MS. Retries a few
+  // times, then gives up quietly (the Home / Next tap path stays as the fallback).
+  DWELL_MS: 1400, QUIET_MS: 700,
+  armWin() {
+    clearTimeout(this._winTimer);
+    if (!this.due()) return;
+    let tries = 0;
+    const tick = () => {
+      const live = $('winOverlay').classList.contains('open') && !document.hidden && document.hasFocus();
+      if (!live || ++tries > 6) return;
+      const calm = !G.shine && Date.now() - (this._lastTouch || 0) > this.QUIET_MS;
+      if (!calm) { this._winTimer = setTimeout(tick, 500); return; }
+      if (!this.maybeAsk('win_panel')) this._winTimer = setTimeout(tick, 500);
+    };
+    this._winTimer = setTimeout(tick, 600 + 450 + this.DWELL_MS);   // panel delay + slide-in + dwell
+  },
+  maybeAsk(where) {
+    if (!this.due()) return false;
     const asked = profile.reviewAsks || 0;
     const due = this.LADDER[asked];
-    if (due === undefined || profile.imagesCompleted < due) return false;
-    if (Date.now() - (profile.reviewLastAt || 0) < this.MIN_GAP_DAYS * 864e5) return false;
     // never over another sheet (trophy, reminder ask, store, replay...)
     if (document.querySelector('.sheet-wrap.open, #replayOverlay.open')) return false;
     profile.reviewAsks = asked + 1;
     profile.reviewLastAt = Date.now();
     saveNow();
-    Analytics.track('review_asked', { at: due, completions: profile.imagesCompleted });
+    Analytics.track('review_asked', { at: due, completions: profile.imagesCompleted, where: where || 'tap' });
     this._askedAt = Date.now();
-    try { this._plugin.requestReview(); } catch { /* silently skip */ }
+    // The patched plugin (patches/) resolves when Google's flow ends, so this
+    // event marks the card closing (or never showing: ms then is tiny).
+    const t0 = Date.now();
+    try {
+      Promise.resolve(this._plugin.requestReview())
+        .then(() => Analytics.track('review_flow_done', { where: where || 'tap', ms: Date.now() - t0, ok: true }))
+        .catch(() => Analytics.track('review_flow_done', { where: where || 'tap', ms: Date.now() - t0, ok: false }));
+    } catch { /* silently skip */ }
     return true;
   },
-  // requestReview() resolves immediately while Google's card is still coming
+  // (Before the plugin patch) requestReview() resolved immediately while Google's card was still coming
   // up, so "Next" used to open the next painting underneath it. Run `go`
   // once at least ~1.5 s have passed AND the app is foreground again (the
   // card takes the WebView out of focus while it is up). Fail-safe: a hard
   // ceiling releases it whatever the visibility events did.
   afterCard(go) {
-    let done = false, left = false;
-    const t0 = Date.now();
+    let done = false, paused = false;
     const finish = () => {
       if (done) return;
       done = true;
-      removeEventListener('blur', onBlur); removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVis);
-      clearInterval(poll); clearTimeout(cap);
+      document.removeEventListener('pause', onPause); document.removeEventListener('resume', onResume);
+      clearTimeout(none); clearTimeout(cap);
       try { go(); } catch { /* never strand the player */ }
     };
-    const check = () => {
-      if (!done && Date.now() - t0 >= 1500 && !document.hidden && !left) finish();
-    };
-    const onBlur = () => { left = true; };
-    const onFocus = () => { left = false; check(); };       // the card was dismissed
-    const onVis = () => { if (document.hidden) left = true; else left = false; check(); };
-    addEventListener('blur', onBlur); addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVis);
-    const poll = setInterval(check, 250);
-    const cap = setTimeout(finish, 12000);
+    const onPause = () => { paused = true; };          // the card took the screen
+    const onResume = () => { if (paused) finish(); };  // the player dismissed it
+    document.addEventListener('pause', onPause); document.addEventListener('resume', onResume);
+    const none = setTimeout(() => { if (!paused) finish(); }, 900);   // no card (quota, no Play): do not wait
+    const cap = setTimeout(finish, 120000);
   },
 };
 
@@ -6299,8 +7016,8 @@ const Replay = {
     if (live && G.level && G.level.id === level.id) {
       rec = G.filledList.slice(); sy = G.synthN || 0;
     } else {
-      const sv = loadJSON('sp_prog_' + level.id, null);
-      if (sv && sv.o) { rec = decodeOrder(sv.o, cells.length); sy = (sv.sy | 0) || 0; }
+      const sv = progFor(level);
+      if (sv && sv.o) { rec = Engine.orderFromBytes(sv.o, cells.length); sy = (sv.sy | 0) || 0; }
     }
     const seen = new Uint8Array(cells.length), good = [];
     for (const i of rec) {
@@ -6528,6 +7245,7 @@ const Replay = {
 };
 $('replayStage').addEventListener('click', () => Replay.skip());
 $('replayClose').addEventListener('click', () => Replay.close());
+$('replayShare').addEventListener('click', () => { if (Replay.level) shareArtwork(Replay.level); });
 $('replayAgain').addEventListener('click', () => {
   if (!Replay.level) return;
   Analytics.track('replay_view', { id: Replay.level.id, source: 'again', legacy: Replay.legacy });
@@ -6572,6 +7290,17 @@ const RemoteCatalog = {
   // released `scheduled` entries. Returns true when it was added.
   addLevel(lv, cat, have) {
     try {
+      // a remote record with a HIGHER artV replaces the bundled painting (the big re-cuts, DESIGN 13 item 15)
+      const cur = lv && lv.id && LEVELS.findIndex((l) => l.id === lv.id);
+      if (cur >= 0 && (lv.artV | 0) > (LEVELS[cur].artV | 0) && !this.applied.has(lv.id) && CATS[lv.cat] &&
+          typeof lv.cells === 'string' && decodeCells(lv.cells).length === lv.width * lv.height && cat.artBase && lv.art) {
+        lv.art = cat.artBase + lv.id + '.jpg'; lv.remote = 1;
+        if (cat.thumbBase) lv.thumb = cat.thumbBase + lv.id + '.webp'; else lv.thumb = cat.artBase + 't/' + lv.id + '.webp';
+        localizeLevel(lv);
+        LEVELS[cur] = lv; this.applied.add(lv.id);
+        noteRepaint([lv]); Engine.migrateArt([lv], Engine.Prog);
+        return true;
+      }
       if (!lv || !lv.id || have.has(lv.id) || this.applied.has(lv.id)) return false;
       if (!CATS[lv.cat]) return false;                   // no shelf for it
       if (!(lv.width > 0) || !(lv.height > 0)) return false;
@@ -6662,68 +7391,74 @@ const RemoteCatalog = {
   },
 };
 
-loadUserLevels();
-RemoteCatalog.boot();
-resizeBoard();
-wireAdFreeBtn();
-buildGallery();
-Telemetry.galleryReady();
-// warm the painting-reveal art in idle time: promo thumbs upgrade once and
-// level opens skip the flat placeholder flash
-setTimeout(() => {
-  // only the painting the player is most likely to open next; the grid uses 384 px thumbnails,
-  // loading all ~260 full-size images here cost ~40 MB of downloads and decodes
-  if (profile.settings.revealStyle === 'painting') {
-    const next = LEVELS.filter((l) => l.art).map((l) => ({ l, s: levelProgressSummary(l) }))
-      .filter((e) => !e.s.done && e.s.pct > 0).sort((a, b) => b.s.ts - a.s.ts)[0];
-    if (next) loadLevelArt(next.l);
-  }
-}, 900);
-updateCoinUI();
-Ads.init();   // AdMob on native builds, placeholder bar on plain web
-Review.init();
-// Ask Play what this user owns, every launch. This is the restore path:
-// a reinstall wipes localStorage, so without it a paying customer comes
-// back to ads — the single most common cause of a one-star "I paid and
-// the ads came back" review.
-Billing.init();
-syncOwnedUI();
-applyIapVisibility();
-applyReminderVisibility();
-// launching pushes the reminder series back to tomorrow, so a reminder
-// only ever reaches someone who has been away
-profile.opens = (profile.opens || 0) + 1;
-if (!profile.installedAt) profile.installedAt = Date.now();
-saveNow();
-// app_open is the retention backbone (day-N return = an app_open with
-// days_since_install N). Flush soon after launch and once a minute while
-// visible, so a short session is not lost if the app is killed.
-const _wv = Telemetry.boot();   // may emit abnormal_exit for the PREVIOUS run first
-Analytics.track('app_open', { first: profile.opens === 1, webview_info: _wv });
-setTimeout(() => Analytics.flush(), 4000);
-setInterval(() => { if (!document.hidden) Analytics.flush(); }, 60000);
-Notify.reschedule();
-Return.init();
-// Native crash/ANR/OOM/renderer reports -> PostHog (Java side: docs/NATIVE_CRASH_CAPTURE.md)
-(async () => {
-  try {
-    const P = IS_NATIVE && window.Capacitor && window.Capacitor.Plugins.SCNative;
-    if (!P) return;
-    const { json } = await P.getPendingExits();
-    const list = JSON.parse(json || '[]');
-    if (!list.length) return;
-    for (const r of list) {
-      const { exc, ...p } = r;                       // p carries app_version of the dead process
-      Analytics.track('native_exit', p);
-      if (exc) Analytics.track('$exception', { ...exc, source: 'native', reason: r.reason });
+// Boot waits (briefly) for the progress store: saved paintings live in IndexedDB and every
+// screen that shows progress reads them synchronously afterwards.
+function startApp() {
+  try { noteRepaint(LEVELS.filter((l) => l.artV)); Analytics.track('art_migrated', Engine.migrateArt(LEVELS.filter((l) => l.artV), Engine.Prog)); } catch { /* never block boot */ }
+  loadUserLevels();
+  RemoteCatalog.boot();
+  resizeBoard();
+  wireAdFreeBtn();
+  buildGallery();
+  Telemetry.galleryReady();
+  // warm the painting-reveal art in idle time: promo thumbs upgrade once and
+  // level opens skip the flat placeholder flash
+  setTimeout(() => {
+    // only the painting the player is most likely to open next; the grid uses 384 px thumbnails,
+    // loading all ~260 full-size images here cost ~40 MB of downloads and decodes
+    if (profile.settings.revealStyle === 'painting') {
+      const next = LEVELS.filter((l) => l.art).map((l) => ({ l, s: levelProgressSummary(l) }))
+        .filter((e) => !e.s.done && e.s.pct > 0).sort((a, b) => b.s.ts - a.s.ts)[0];
+      if (next) loadLevelArt(next.l);
     }
-    // events are now in the localStorage buffer, so acking before the network send is safe
-    await P.ackExits({ upToTs: Math.max(...list.map((r) => r.ts_exit)) });
-  } catch (e) { /* telemetry must never break the game */ }
-})();
-maybeAskReminders();
-Offer.maybeShow(1500);    // retry inside the 72 h window; yields to any sheet already open
-requestAnimationFrame(render);
+  }, 900);
+  updateCoinUI();
+  Ads.init();   // AdMob on native builds, placeholder bar on plain web
+  Review.init();
+  addEventListener('pointerdown', () => { Review._lastTouch = Date.now(); }, { capture: true, passive: true });
+  // Ask Play what this user owns, every launch. This is the restore path:
+  // a reinstall wipes localStorage, so without it a paying customer comes
+  // back to ads — the single most common cause of a one-star "I paid and
+  // the ads came back" review.
+  Billing.init();
+  syncOwnedUI();
+  applyIapVisibility();
+  applyReminderVisibility();
+  // launching pushes the reminder series back to tomorrow, so a reminder
+  // only ever reaches someone who has been away
+  profile.opens = (profile.opens || 0) + 1;
+  if (!profile.installedAt) profile.installedAt = Date.now();
+  saveNow();
+  // app_open is the retention backbone (day-N return = an app_open with
+  // days_since_install N). Flush soon after launch and once a minute while
+  // visible, so a short session is not lost if the app is killed.
+  const _wv = Telemetry.boot();   // may emit abnormal_exit for the PREVIOUS run first
+  Analytics.track('app_open', { first: profile.opens === 1, webview_info: _wv });
+  setTimeout(() => Analytics.flush(), 4000);
+  setInterval(() => { if (!document.hidden) Analytics.flush(); }, 60000);
+  Notify.reschedule();
+  Return.init();
+  // Native crash/ANR/OOM/renderer reports -> PostHog (Java side: docs/NATIVE_CRASH_CAPTURE.md)
+  (async () => {
+    try {
+      const P = IS_NATIVE && window.Capacitor && window.Capacitor.Plugins.SCNative;
+      if (!P) return;
+      const { json } = await P.getPendingExits();
+      const list = JSON.parse(json || '[]');
+      if (!list.length) return;
+      for (const r of list) {
+        const { exc, ...p } = r;                       // p carries app_version of the dead process
+        Analytics.track('native_exit', p);
+        if (exc) Analytics.track('$exception', { ...exc, source: 'native', reason: r.reason });
+      }
+      // events are now in the localStorage buffer, so acking before the network send is safe
+      await P.ackExits({ upToTs: Math.max(...list.map((r) => r.ts_exit)) });
+    } catch (e) { /* telemetry must never break the game */ }
+  })();
+  if (!showWelcome()) { maybeAskReminders(); Offer.maybeShow(1500); }    // retry inside the 72 h window; yields to any sheet already open
+  requestAnimationFrame(render);
+}
+Engine.Prog.init(1500).then(startApp, startApp);
 if ('serviceWorker' in navigator) {
   addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -6738,7 +7473,7 @@ $('updateBar').addEventListener('click', () => location.reload());
 
 // zoom buttons: step-zoom around the board's visual center
 function zoomBy(factor) {
-  const cx = vw / 2, cy = vh * 0.45;
+  const cx = vw / 2, cy = vh / 2;
   const z = clamp(G.zoom * factor, G.minZoom, G.maxZoom);
   const wx = (cx - G.panX) / G.zoom, wy = (cy - G.panY) / G.zoom;
   G.zoom = z;
@@ -6750,6 +7485,38 @@ function zoomBy(factor) {
 $('btnZoomIn').addEventListener('click', () => { Sound.ac(); zoomBy(1.45); });
 $('btnZoomOut').addEventListener('click', () => { Sound.ac(); zoomBy(1 / 1.45); });
 
+// ---- painting v2 wiring: rail, more menu, header, settings, window size
+function applyGameClasses() {
+  const g = $('game');
+  g.classList.toggle('lefty', !!profile.settings.lefty);
+  g.classList.toggle('bigzoom', !!profile.settings.bigNumbers);
+  g.classList.toggle('has-mini', (profile.welcomeDone || profile.imagesCompleted >= 1) && !FTUE.active);   // S1: the lesson itself never shows it (CSS), painting 2 does
+}
+function closeMore() { $('moreMenu').classList.remove('open'); $('btnMore').classList.remove('on'); }
+$('btnFind').addEventListener('click', () => { Sound.ac(); useFind(); });
+$('btnGlass').addEventListener('click', () => { Sound.ac(); setGlassTool(!G.glassTool); });
+$('btnMore').addEventListener('click', () => {
+  Sound.ac();
+  const m = $('moreMenu'), open = !m.classList.contains('open');
+  m.classList.toggle('open', open); $('btnMore').classList.toggle('on', open);
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!$('moreMenu').classList.contains('open')) return;
+  if (!e.target.closest('#moreMenu') && !e.target.closest('#btnMore')) closeMore();
+}, true);
+$('moreMenu').addEventListener('click', () => closeMore());
+$('btnFind').classList.toggle('free', true);
+new ResizeObserver(() => { if (G.level && $('game').classList.contains('active')) { resizeBoard(); drawMini(performance.now(), true); } }).observe($('boardWin'));
+wireMini();
+const GLASS_MODES = ['hold', 'always', 'off'];
+const glassModeLabel = () => ({ hold: tr('Hold'), always: tr('Always while painting'), off: tr('Off') }[glassMode()]);
+$('setGlassMode').addEventListener('click', () => {
+  profile.settings.glassMode = GLASS_MODES[(GLASS_MODES.indexOf(glassMode()) + 1) % 3];
+  syncSettingToggles(); saveSoon();
+});
+
+
+$('setAbout').textContent = 'v' + APP_VERSION;   // Settings row follows the real version
 // ---- backup & restore (Settings) — progress is precious, protect it
 $('setAbout').addEventListener('click', () => {
   $('aboutVersion').textContent = tr('Version {v}', { v: APP_VERSION });
@@ -6759,10 +7526,7 @@ $('setAbout').addEventListener('click', () => {
 $('setBackup').addEventListener('click', () => {
   try {
     const data = { v: 1, at: Date.now(), profile: localStorage.getItem('sp_profile') || '{}', prog: {} };
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith('sp_prog_')) data.prog[k] = localStorage.getItem(k);
-    }
+    Object.assign(data.prog, Engine.Prog.exportAll());          // every painting, compact format
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     // Filename only — restore validates STRUCTURE (v/profile/prog and the
     // sp_prog_ key prefix), never the name or any brand string, so backups
@@ -6778,10 +7542,10 @@ $('setBackup').addEventListener('click', () => {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
     Analytics.track('backup', {});
-    toast('Backup saved \u2014 keep it somewhere cozy');
+    toast('Backup saved, keep it somewhere cozy');
   } catch (e) {
     bufferError({ m: 'backup: ' + e.message });
-    toast('Backup hit a snag \u2014 try once more?');
+    toast('Backup hit a snag. Try once more?');
   }
 });
 $('unlockWatch').addEventListener('click', () => {
@@ -6827,7 +7591,7 @@ function feedbackDraft() {
     'What happened, or what would you like to see?',
     '',
     '',
-    '— — — — —',
+    '-----',
     'These lines help us find the problem. Delete them if you prefer.',
     `App ${APP_VERSION} · ${IS_NATIVE ? 'Android' : 'web'}`,
     `Screen ${innerWidth}×${innerHeight}`,

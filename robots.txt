@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://classic888ai.github.io/serene-canvas/sitemap.xml

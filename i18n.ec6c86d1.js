@@ -68,7 +68,7 @@
       n.nodeValue = n._tr;
     }
   }
-  const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
+  const ATTRS = ['placeholder', 'title', 'aria-label', 'alt', 'data-tip'];
   function xlateTree(root) {
     if (!root) return;
     if (root.nodeType === 3) { xlateNode(root); return; }
@@ -80,7 +80,7 @@
       const p = n.parentNode && n.parentNode.nodeName;
       if (p !== 'SCRIPT' && p !== 'STYLE') xlateNode(n);
     }
-    const els = [root, ...root.querySelectorAll('[placeholder],[title],[aria-label],[alt]')];
+    const els = [root, ...root.querySelectorAll('[placeholder],[title],[aria-label],[alt],[data-tip]')];
     for (const e of els) {
       for (const a of ATTRS) {
         const v = e.getAttribute && e.getAttribute(a);
